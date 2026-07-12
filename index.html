@@ -199,6 +199,8 @@
     font-variant-numeric: tabular-nums;
   }
   #hudBest .hud-value { font-size: 20px; color: #9fc4f0; }
+  .hud-block.center { text-align: center; }
+  #hudLevel .hud-value { font-size: 22px; color: #9fd0ff; }
 
   #pauseOverlay .panel-title { margin-bottom: 20px; }
 
@@ -222,6 +224,10 @@
   <div class="hud-block">
     <div class="hud-label">Score</div>
     <div class="hud-value" id="hudScore">0</div>
+  </div>
+  <div class="hud-block center" id="hudLevel">
+    <div class="hud-label">Level</div>
+    <div class="hud-value" id="hudLevelValue">1</div>
   </div>
   <div class="hud-block right" id="hudBest">
     <div class="hud-label">Best</div>
@@ -358,18 +364,55 @@ const sfx = {
   move:  () => beep(440, 0.06, "sine", 0.07, 560),
   near:  () => beep(1200, 0.05, "sine", 0.05),
   crash: () => { beep(160, 0.5, "sawtooth", 0.22, 40); beep(90, 0.6, "square", 0.18, 30); },
-  milestone: () => { beep(880, 0.1, "sine", 0.1); setTimeout(() => beep(1320, 0.14, "sine", 0.1), 90); },
+  levelup: () => {
+    beep(660, 0.1, "sine", 0.1);
+    setTimeout(() => beep(880, 0.1, "sine", 0.1), 100);
+    setTimeout(() => beep(1320, 0.18, "sine", 0.12), 200);
+  },
 };
 
 // ---------- game constants ----------
 const LANES_X = [-160, 0, 160];      // 3 horizontal lanes
 const LANES_Y = [-120, 60];          // 2 altitudes: 0 = low, 1 = high (y is up-positive world)
+const MID_Y = (LANES_Y[0] + LANES_Y[1]) / 2;
 const PLAYER_Z = 600;                // where the ball sits in front of the camera
 const PLAYER_R = 34;                 // world-units radius of the ball
 const SPAWN_Z = 5200;                // obstacles are born this far out
 const BASE_SPEED = 900;              // world units / second at start
-const MAX_SPEED = 3200;
-const SPEED_RAMP = 22;               // speed gained per second
+const MAX_SPEED = 3400;
+const ROTOR_LEN = 250, ROTOR_THICK = 20, ROTOR_HUB = 30;
+
+// ---------- levels ----------
+// Each level raises the target speed, tightens spawn gaps, and unlocks
+// new obstacle kinds. Past the table, levels keep coming every LEVEL_STEP
+// points, each faster and denser than the last.
+const LEVELS = [
+  { at: 0,    speed: 900,  spawn: 1.15, kinds: ["cube", "spike"] },
+  { at: 800,  speed: 1150, spawn: 1.05, kinds: ["cube", "spike", "slab2"] },
+  { at: 2000, speed: 1400, spawn: 0.95, kinds: ["cube", "spike", "slab2", "slab3", "pillar"] },
+  { at: 3600, speed: 1650, spawn: 0.88, kinds: ["cube", "spike", "slab2", "slab3", "pillar", "drifter"] },
+  { at: 5600, speed: 1900, spawn: 0.80, kinds: ["cube", "spike", "slab2", "slab3", "pillar", "drifter", "wall"] },
+  { at: 8000, speed: 2150, spawn: 0.72, kinds: ["cube", "spike", "slab2", "slab3", "pillar", "drifter", "wall", "rotor"] },
+];
+const LEVEL_STEP = 3000;
+
+function levelForScore(score) {
+  const lastAt = LEVELS[LEVELS.length - 1].at;
+  if (score >= lastAt) return LEVELS.length - 1 + Math.floor((score - lastAt) / LEVEL_STEP);
+  let i = LEVELS.length - 1;
+  while (i > 0 && score < LEVELS[i].at) i--;
+  return i;
+}
+function levelSpec(lv) {
+  if (lv < LEVELS.length) return LEVELS[lv];
+  const extra = lv - (LEVELS.length - 1);
+  const last = LEVELS[LEVELS.length - 1];
+  return {
+    kinds: last.kinds,
+    speed: Math.min(MAX_SPEED, last.speed + extra * 140),
+    spawn: Math.max(0.55, last.spawn * Math.pow(0.96, extra)),
+  };
+}
 
 // ---------- game state ----------
 const S = { MENU: 0, PLAYING: 1, PAUSED: 2, DEAD: 3 };
@@ -390,7 +433,8 @@ let distance = 0;              // score = distance / 10
 let spawnTimer = 0;
 let elapsed = 0;
 let shakeT = 0, shakeMag = 0;
-let lastMilestone = 0;
+let level = 0;
+let announce = null;           // { text, t } — on-screen level banner
 let nearMissCooldown = 0;
 
 // ---------- starfield ----------
@@ -418,14 +462,19 @@ function project(x, y, z) {
 // ---------- obstacles ----------
 // kinds: cube (single cell), spike (diamond, single cell),
 // slab (wide bar covering 2-3 x-lanes at one altitude),
-// pillar (covers both altitudes at one x-lane)
+// pillar (covers both altitudes at one x-lane),
+// drifter (cube sweeping side to side across all lanes),
+// wall (full 3x2 grid with one safe opening),
+// rotor (spinning bar — time your crossing)
 function spawnWave() {
-  const roll = Math.random();
-  const difficulty = Math.min(1, elapsed / 90); // ramps over 90 s
+  const spec = levelSpec(level);
+  const has = (k) => spec.kinds.includes(k);
+  const pool = [];
+  const add = (w, fn) => pool.push([w, fn]);
 
-  if (roll < 0.42) {
+  add(28, () => {
     // 1-2 single cubes/spikes in random cells
-    const count = Math.random() < 0.35 + difficulty * 0.4 ? 2 : 1;
+    const count = Math.random() < 0.35 + Math.min(0.4, level * 0.07) ? 2 : 1;
     const used = new Set();
     for (let i = 0; i < count; i++) {
       let lx, ly, key;
@@ -437,52 +486,97 @@ function spawnWave() {
       used.add(key);
       obstacles.push(makeObstacle(Math.random() < 0.65 ? "cube" : "spike", lx, ly, 0));
     }
-  } else if (roll < 0.68) {
-    // slab: blocks one altitude across 2 or 3 lanes — dodge vertically or to the open lane
-    const full = Math.random() < 0.35 + difficulty * 0.3;
-    const ly = (Math.random() * 2) | 0;
-    if (full) {
-      obstacles.push(makeObstacle("slab3", 1, ly, 0));
-    } else {
-      const startLane = Math.random() < 0.5 ? 0 : 1;
-      obstacles.push(makeObstacle("slab2", startLane, ly, 0));
-    }
-  } else if (roll < 0.86) {
-    // pillar: one x-lane fully blocked top and bottom
-    const lx = (Math.random() * 3) | 0;
-    obstacles.push(makeObstacle("pillar", lx, 0, 0));
-  } else {
-    // staggered pair: cube now, cube slightly behind in a neighbour cell
+  });
+  add(12, () => {
+    // staggered pair: cube now, another slightly behind in a neighbour cell
     const lx = (Math.random() * 3) | 0;
     const ly = (Math.random() * 2) | 0;
     obstacles.push(makeObstacle("cube", lx, ly, 0));
     const lx2 = Math.max(0, Math.min(2, lx + (Math.random() < 0.5 ? -1 : 1)));
     obstacles.push(makeObstacle(Math.random() < 0.5 ? "cube" : "spike", lx2, 1 - ly, 420));
+  });
+  if (has("slab2")) add(15, () =>
+    obstacles.push(makeObstacle("slab2", Math.random() < 0.5 ? 0 : 1, (Math.random() * 2) | 0, 0)));
+  if (has("slab3")) add(10, () =>
+    obstacles.push(makeObstacle("slab3", 1, (Math.random() * 2) | 0, 0)));
+  if (has("pillar")) add(13, () =>
+    obstacles.push(makeObstacle("pillar", (Math.random() * 3) | 0, 0, 0)));
+  if (has("pillar") && level >= 3) add(8, () => {
+    // double pillar: only one x-lane stays open
+    const open = (Math.random() * 3) | 0;
+    for (let lx = 0; lx < 3; lx++) if (lx !== open) obstacles.push(makeObstacle("pillar", lx, 0, 0));
+  });
+  if (has("drifter")) add(14, () =>
+    obstacles.push(makeObstacle("drifter", 1, (Math.random() * 2) | 0, 0)));
+  if (has("wall")) add(12, () =>
+    obstacles.push(makeObstacle("wall", 0, 0, 0)));
+  if (has("rotor")) add(12, () =>
+    obstacles.push(makeObstacle("rotor", 1, 0, 0)));
+
+  let total = 0;
+  for (const [w] of pool) total += w;
+  let r = Math.random() * total;
+  for (const [w, fn] of pool) {
+    r -= w;
+    if (r <= 0) { fn(); return; }
   }
 }
 
 function makeObstacle(kind, laneX, laneY, zOffset) {
-  return {
+  const centered = kind === "slab3" || kind === "wall" || kind === "rotor" || kind === "drifter";
+  const o = {
     kind, laneX, laneY,
-    x: kind === "slab3" ? 0 : kind === "slab2" ? (laneX === 0 ? -80 : 80) : LANES_X[laneX],
-    y: kind === "pillar" ? (LANES_Y[0] + LANES_Y[1]) / 2 : LANES_Y[laneY],
+    x: centered ? 0 : kind === "slab2" ? (laneX === 0 ? -80 : 80) : LANES_X[laneX],
+    y: kind === "pillar" || kind === "wall" || kind === "rotor" ? MID_Y : LANES_Y[laneY],
     z: SPAWN_Z + zOffset,
     rot: Math.random() * Math.PI * 2,
     rotSpd: (Math.random() * 2 - 1) * 2.2,
-    hue: 195 + Math.random() * 40,   // blue family with slight variance
+    hue: 195 + Math.min(40, level * 5) + Math.random() * 25, // hue drifts warmer-cyan as levels climb
     passed: false,
   };
+  if (kind === "drifter") {
+    o.phase = Math.random() * Math.PI * 2;
+    o.oscSpd = 1.4 + Math.random() * 0.9;
+  }
+  if (kind === "wall") {
+    o.openX = (Math.random() * 3) | 0;
+    o.openY = (Math.random() * 2) | 0;
+  }
+  if (kind === "rotor") {
+    o.rotSpd = (Math.random() < 0.5 ? -1 : 1) * (1.1 + Math.random() * 0.7 + Math.min(0.8, level * 0.08));
+  }
+  return o;
 }
 
-// half-extents in world units, per kind
+// half-extents in world units, per kind (box-shaped kinds only)
 function obstacleExtents(o) {
   switch (o.kind) {
-    case "cube":   return { hx: 52, hy: 52 };
-    case "spike":  return { hx: 46, hy: 60 };
-    case "slab2":  return { hx: 160, hy: 34 };
-    case "slab3":  return { hx: 250, hy: 34 };
-    case "pillar": return { hx: 46, hy: 150 };
+    case "cube":    return { hx: 52, hy: 52 };
+    case "drifter": return { hx: 52, hy: 52 };
+    case "spike":   return { hx: 46, hy: 60 };
+    case "slab2":   return { hx: 160, hy: 34 };
+    case "slab3":   return { hx: 250, hy: 34 };
+    case "pillar":  return { hx: 46, hy: 150 };
   }
+}
+
+function hitTest(o, pr) {
+  if (o.kind === "wall") {
+    // safe only inside the open cell
+    const ox = LANES_X[o.openX], oy = LANES_Y[o.openY];
+    return !(Math.abs(player.x - ox) < 80 - pr * 0.5 && Math.abs(player.y - oy) < 88 - pr * 0.5);
+  }
+  if (o.kind === "rotor") {
+    const dx = player.x - o.x, dy = player.y - o.y;
+    if (Math.hypot(dx, dy) < ROTOR_HUB + pr * 0.8) return true;
+    const c = Math.cos(o.rot), s = Math.sin(o.rot);
+    const along = dx * c + dy * s;
+    const perp = -dx * s + dy * c;
+    return Math.abs(along) < ROTOR_LEN && Math.abs(perp) < ROTOR_THICK + pr * 0.8;
+  }
+  const ext = obstacleExtents(o);
+  const dx = Math.abs(player.x - o.x), dy = Math.abs(player.y - o.y);
+  return dx < ext.hx + pr * 0.8 && dy < ext.hy + pr * 0.8;
 }
 
 // ---------- input ----------
@@ -573,13 +667,15 @@ function startGame() {
   distance = 0;
   elapsed = 0;
   spawnTimer = 0.8;
-  lastMilestone = 0;
+  level = 0;
+  announce = null;
   player.laneX = 1; player.laneY = 0;
   player.x = LANES_X[1]; player.y = LANES_Y[0];
   state = S.PLAYING;
   hideAll();
   $("hud").classList.remove("hidden");
   $("hudBestValue").textContent = store.best;
+  $("hudLevelValue").textContent = "1";
 }
 function pauseGame() { state = S.PAUSED; showOnly("pause"); }
 function resumeGame() { state = S.PLAYING; hideAll(); }
@@ -654,13 +750,21 @@ function update(dt) {
   if (state !== S.PLAYING) return;
 
   elapsed += dt;
-  speed = Math.min(MAX_SPEED, speed + SPEED_RAMP * dt);
-  distance += speed * dt;
   nearMissCooldown = Math.max(0, nearMissCooldown - dt);
+  if (announce) { announce.t -= dt; if (announce.t <= 0) announce = null; }
 
-  // milestone chime every 500 pts
+  // level progression
   const score = Math.floor(distance / 10);
-  if (score - lastMilestone >= 500) { lastMilestone = score - (score % 500); sfx.milestone(); }
+  const lv = levelForScore(score);
+  if (lv !== level) {
+    level = lv;
+    announce = { text: "LEVEL " + (level + 1), t: 2.2 };
+    sfx.levelup();
+    $("hudLevelValue").textContent = level + 1;
+  }
+  const spec = levelSpec(level);
+  speed += (spec.speed - speed) * Math.min(1, dt * 0.5); // ease toward the level's target speed
+  distance += speed * dt;
   $("hudScore").textContent = score;
 
   // smooth player toward target lane
@@ -670,11 +774,11 @@ function update(dt) {
   player.x += (tx - player.x) * ease;
   player.y += (ty - player.y) * ease;
 
-  // spawn waves — interval shrinks as speed rises
+  // spawn waves — interval shrinks as speed and level rise
   spawnTimer -= dt;
   if (spawnTimer <= 0) {
     spawnWave();
-    const interval = 3400 / speed;         // roughly constant world-gap
+    const interval = (3400 / speed) * spec.spawn; // roughly constant world-gap, tightened per level
     spawnTimer = interval * (0.85 + Math.random() * 0.5);
   }
 
@@ -684,25 +788,30 @@ function update(dt) {
     const o = obstacles[i];
     o.z -= speed * dt;
     o.rot += o.rotSpd * dt;
+    if (o.kind === "drifter") {
+      o.phase += o.oscSpd * dt;
+      o.x = Math.sin(o.phase) * 190;
+    }
 
     if (o.z < 40) { obstacles.splice(i, 1); continue; }
 
     // collision window: obstacle plane crossing the player's z
-    const ext = obstacleExtents(o);
-    const depth = 60;
-    if (Math.abs(o.z - PLAYER_Z) < depth + pr) {
-      const dx = Math.abs(player.x - o.x);
-      const dy = Math.abs(player.y - o.y);
-      if (dx < ext.hx + pr * 0.8 && dy < ext.hy + pr * 0.8) {
+    if (Math.abs(o.z - PLAYER_Z) < 60 + pr) {
+      if (hitTest(o, pr)) {
         gameOver();
         return;
       }
-      // near miss: passed close by
+      // near miss: passed close by (box-shaped kinds only)
       if (!o.passed && o.z < PLAYER_Z) {
         o.passed = true;
-        if (nearMissCooldown === 0 && dx < ext.hx + pr * 2.4 && dy < ext.hy + pr * 2.4) {
-          sfx.near();
-          nearMissCooldown = 0.4;
+        if (nearMissCooldown === 0 && o.kind !== "wall" && o.kind !== "rotor") {
+          const ext = obstacleExtents(o);
+          const dx = Math.abs(player.x - o.x);
+          const dy = Math.abs(player.y - o.y);
+          if (dx < ext.hx + pr * 2.4 && dy < ext.hy + pr * 2.4) {
+            sfx.near();
+            nearMissCooldown = 0.4;
+          }
         }
       }
     }
@@ -908,6 +1017,96 @@ function drawPillar(o) {
   ctx.beginPath(); ctx.moveTo(c1.x, c1.y); ctx.lineTo(c2.x, c2.y); ctx.stroke();
 }
 
+function drawWall(o) {
+  const alpha = fogAlpha(o.z);
+  const XE = [-240, -80, 80, 240]; // cell x-edges, one cell per lane
+  for (let ix = 0; ix < 3; ix++) {
+    for (let iy = 0; iy < 2; iy++) {
+      const cy = LANES_Y[iy];
+      const pts = [
+        project(XE[ix], cy - 90, o.z), project(XE[ix + 1], cy - 90, o.z),
+        project(XE[ix + 1], cy + 90, o.z), project(XE[ix], cy + 90, o.z),
+      ];
+      if (ix === o.openX && iy === o.openY) {
+        // the safe opening — dashed green invitation
+        ctx.strokeStyle = `hsla(150, 100%, 65%, ${alpha * 0.9})`;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([7, 7]);
+        pathPoly(pts); ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        ctx.fillStyle = `hsla(${o.hue}, 90%, 10%, ${alpha * 0.92})`;
+        pathPoly(pts); ctx.fill();
+        ctx.strokeStyle = `hsla(${o.hue}, 100%, 58%, ${alpha * 0.75})`;
+        ctx.lineWidth = 1.6;
+        pathPoly(pts); ctx.stroke();
+      }
+    }
+  }
+  // outer glowing frame
+  const col = `hsla(${o.hue}, 100%, 62%, ${alpha})`;
+  const f = [
+    project(-240, LANES_Y[1] + 90, o.z), project(240, LANES_Y[1] + 90, o.z),
+    project(240, LANES_Y[0] - 90, o.z), project(-240, LANES_Y[0] - 90, o.z),
+  ];
+  ctx.shadowColor = col;
+  ctx.shadowBlur = 14 * alpha;
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 2.4;
+  pathPoly(f); ctx.stroke();
+  ctx.shadowBlur = 0;
+}
+
+function drawRotor(o) {
+  const alpha = fogAlpha(o.z);
+  const col = `hsla(${o.hue + 20}, 100%, 64%, ${alpha})`;
+  const c = Math.cos(o.rot), s = Math.sin(o.rot);
+  const L = ROTOR_LEN, T = ROTOR_THICK;
+  const quad = [
+    project(o.x + c * L - s * T, o.y + s * L + c * T, o.z),
+    project(o.x + c * L + s * T, o.y + s * L - c * T, o.z),
+    project(o.x - c * L + s * T, o.y - s * L - c * T, o.z),
+    project(o.x - c * L - s * T, o.y - s * L + c * T, o.z),
+  ];
+  ctx.fillStyle = `hsla(${o.hue + 20}, 90%, 12%, ${alpha * 0.9})`;
+  pathPoly(quad); ctx.fill();
+  ctx.shadowColor = col;
+  ctx.shadowBlur = 16 * alpha;
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 2.2;
+  pathPoly(quad); ctx.stroke();
+  ctx.shadowBlur = 0;
+  // glowing hub
+  const hp = project(o.x, o.y, o.z);
+  const hr = Math.max(2, ROTOR_HUB * hp.k);
+  const hub = ctx.createRadialGradient(hp.x, hp.y, 0, hp.x, hp.y, hr);
+  hub.addColorStop(0, `hsla(${o.hue + 20}, 100%, 85%, ${alpha})`);
+  hub.addColorStop(1, `hsla(${o.hue + 20}, 100%, 55%, ${alpha * 0.35})`);
+  ctx.fillStyle = hub;
+  ctx.beginPath();
+  ctx.arc(hp.x, hp.y, hr, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawAnnounce() {
+  if (!announce) return;
+  const age = 2.2 - announce.t;
+  const a = Math.min(1, age / 0.25) * Math.min(1, announce.t / 0.5);
+  const scale = 1 + Math.min(1, age / 2.2) * 0.08;
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.translate(CX, H * 0.3);
+  ctx.scale(scale, scale);
+  ctx.font = "800 58px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "#4db2ff";
+  ctx.shadowBlur = 34;
+  ctx.fillStyle = "#eaf4ff";
+  ctx.fillText(announce.text, 0, 0);
+  ctx.restore();
+}
+
 function pathPoly(pts) {
   ctx.beginPath();
   ctx.moveTo(pts[0].x, pts[0].y);
@@ -987,16 +1186,20 @@ function render() {
   const sorted = obstacles.slice().sort((a, b) => b.z - a.z);
   for (const o of sorted) {
     switch (o.kind) {
-      case "cube":   drawCube(o, 52); break;
-      case "spike":  drawSpike(o); break;
-      case "slab2":  drawSlab(o, 160); break;
-      case "slab3":  drawSlab(o, 250); break;
-      case "pillar": drawPillar(o); break;
+      case "cube":    drawCube(o, 52); break;
+      case "drifter": drawCube(o, 52); break;
+      case "spike":   drawSpike(o); break;
+      case "slab2":   drawSlab(o, 160); break;
+      case "slab3":   drawSlab(o, 250); break;
+      case "pillar":  drawPillar(o); break;
+      case "wall":    drawWall(o); break;
+      case "rotor":   drawRotor(o); break;
     }
   }
 
   drawParticles();
   if (state !== S.DEAD) drawPlayer();
+  drawAnnounce();
 
   ctx.restore();
 }
