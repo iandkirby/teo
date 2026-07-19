@@ -46,12 +46,16 @@
   .chip.btn:hover { filter: brightness(1.03); } .chip.btn:active { transform: scale(0.97); }
 
   #prompt {
-    position: absolute; left: 50%; top: 58%; transform: translateX(-50%);
-    background: rgba(18,58,79,0.86); color: #fff; border-radius: 12px; padding: 9px 18px;
-    font-size: 15px; font-weight: 800; opacity: 0; transition: opacity 0.15s ease; white-space: nowrap;
+    position: absolute; left: 50%; top: 56%; transform: translateX(-50%);
+    background: rgba(18,58,79,0.9); color: #fff; border-radius: 14px; padding: 12px 22px;
+    font-size: 16px; font-weight: 800; opacity: 0; transition: opacity 0.15s ease, transform 0.08s ease;
+    white-space: nowrap; pointer-events: none; cursor: pointer; border: 2px solid rgba(255,255,255,0.25);
+    box-shadow: 0 10px 26px rgba(20,60,90,0.35);
   }
-  #prompt.show { opacity: 1; }
-  #prompt kbd { background: #fff; color: var(--ink); border-radius: 6px; padding: 0 7px; font-weight: 900; }
+  #prompt.show { opacity: 1; pointer-events: auto; }
+  #prompt.battle { background: linear-gradient(135deg,#ff8a5c,#e0433b); border-color: rgba(255,255,255,0.4); }
+  #prompt:active { transform: translateX(-50%) scale(0.96); }
+  #prompt kbd { background: #fff; color: var(--ink); border-radius: 6px; padding: 0 7px; font-weight: 900; margin: 0 2px; }
 
   /* ---------- Hotbar ---------- */
   #hotbar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: flex-end; gap: 18px; }
@@ -438,20 +442,64 @@
     overworld.add(g);
   })();
 
-  // ---- apples (food pickups) ----
+  // ---- trees ----
+  const trees = [];
+  function farFromStuff(x, z, pad) {
+    return dist2(x, z, MINE.x, MINE.z) > pad && dist2(x, z, SHOP.x, SHOP.z) > pad &&
+      dist2(x, z, PORTAL.x, PORTAL.z) > pad && dist2(x, z, 0, 12) > 70;
+  }
+  (function buildTrees() {
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8a5a34, roughness: 0.9, flatShading: true });
+    const leafMats = [0x4faa3a, 0x3f9a34, 0x62b84a].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85, flatShading: true }));
+    let placed = 0, tries = 0;
+    while (placed < 8 && tries < 240) {
+      tries++;
+      const a = rand(0, 6.28), r = Math.sqrt(rand(0.05, 1)) * WALK * 0.92;
+      const x = Math.cos(a) * RX * r, z = Math.sin(a) * RZ * r;
+      if (!farFromStuff(x, z, 200)) continue;
+      let tooClose = false;
+      for (const t of trees) if (dist2(x, z, t.x, t.z) < 250) { tooClose = true; break; }
+      if (tooClose) continue;
+      const h = rand(4.5, 7), g = new THREE.Group();
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.85, h, 8), trunkMat);
+      trunk.position.y = h / 2; trunk.castShadow = true; g.add(trunk);
+      const canopy = new THREE.Group(); canopy.position.y = h;
+      for (let k = 0; k < 3; k++) {
+        const leaf = new THREE.Mesh(new THREE.IcosahedronGeometry(rand(2.2, 3.4), 0), leafMats[k % leafMats.length]);
+        leaf.position.set(rand(-1.4, 1.4), rand(-0.4, 1.8), rand(-1.4, 1.4)); leaf.castShadow = true; canopy.add(leaf);
+      }
+      g.add(canopy); g.position.set(x, surfaceY(x, z), z); overworld.add(g);
+      trees.push({ x, z, r: 3.4 }); placed++;
+    }
+  })();
+
+  // ---- ground detail: dirt patches, rocks, pebbles ----
+  (function groundDetail() {
+    const dirtMats = [0x9c7a4d, 0x86663c, 0xab8757].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 1 }));
+    const rockMats = [0x8f8a82, 0x736e66, 0xa39d92].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 1, flatShading: true }));
+    const spot = () => { const a = rand(0, 6.28), r = Math.sqrt(rand(0, 1)) * WALK; return { x: Math.cos(a) * RX * r, z: Math.sin(a) * RZ * r }; };
+    for (let i = 0; i < 18; i++) { const s = spot(); const patch = new THREE.Mesh(new THREE.CircleGeometry(rand(1.6, 3.8), 10), dirtMats[i % 3]); patch.rotation.set(-Math.PI / 2, 0, rand(0, 6.28)); patch.position.set(s.x, surfaceY(s.x, s.z) + 0.06, s.z); patch.receiveShadow = true; overworld.add(patch); }
+    for (let i = 0; i < 16; i++) { const s = spot(), sz = rand(0.6, 1.8); const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMats[i % 3]); rock.position.set(s.x, surfaceY(s.x, s.z) + sz * 0.35, s.z); rock.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); rock.castShadow = true; rock.receiveShadow = true; overworld.add(rock); }
+    for (let i = 0; i < 34; i++) { const s = spot(), sz = rand(0.18, 0.44); const peb = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMats[i % 3]); peb.position.set(s.x, surfaceY(s.x, s.z) + sz * 0.5, s.z); peb.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); overworld.add(peb); }
+  })();
+
+  // ---- apples (rare, and only under trees) ----
   const apples = [];
+  const MAX_APPLES = 3;
   const appleGeo = new THREE.SphereGeometry(0.8, 14, 12);
   const appleMat = new THREE.MeshStandardMaterial({ color: 0xe23b3b, roughness: 0.4 });
   const leafMat = new THREE.MeshStandardMaterial({ color: 0x4faa3a, roughness: 0.7 });
   function spawnApple() {
-    const a = rand(0, 6.28), r = Math.sqrt(rand(0.02, 1)) * WALK;
-    let x = Math.cos(a) * RX * r, z = Math.sin(a) * RZ * r;
-    if (dist2(x, z, MINE.x, MINE.z) < 100) z -= 12; if (dist2(x, z, SHOP.x, SHOP.z) < 100) z += 12;
-    const g = new THREE.Group(); const body = new THREE.Mesh(appleGeo, appleMat); body.castShadow = true; g.add(body);
+    if (!trees.length || apples.length >= MAX_APPLES) return;
+    const t = trees[Math.floor(rand(0, trees.length))];
+    const off = rand(0, t.r), oa = rand(0, 6.28);
+    const p = { x: t.x + Math.cos(oa) * off, z: t.z + Math.sin(oa) * off }; clampIsland(p);
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(appleGeo, appleMat); body.castShadow = true; g.add(body);
     const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.25, 8, 6), leafMat); leaf.scale.set(1, 0.4, 0.6); leaf.position.set(0.2, 0.7, 0); g.add(leaf);
-    g.position.set(x, surfaceY(x, z) + 1, z); g.userData = { x, z, ph: rand(0, 6.28) }; overworld.add(g); apples.push(g);
+    g.position.set(p.x, surfaceY(p.x, p.z) + 1, p.z); g.userData = { x: p.x, z: p.z, ph: rand(0, 6.28) }; overworld.add(g); apples.push(g);
   }
-  for (let i = 0; i < 6; i++) spawnApple();
+  for (let i = 0; i < MAX_APPLES; i++) spawnApple();
 
   // ============================================================ DUNGEON
   const dungeon = new THREE.Group(); dungeon.visible = false; scene.add(dungeon);
@@ -887,7 +935,7 @@
     if (G.minerTick <= 0) { G.minerTick = 2.6; P.gold += owned.minerLevel; store.set("blob_gold", String(P.gold)); if (overworld.visible) popCoin(MINE.x - 8, MINE.y, MINE.z + 9, 1); refreshHUD(); }
 
     // ---- apples respawn ----
-    if (overworld.visible) { G.appleTick -= dt; if (G.appleTick <= 0 && apples.length < 8) { G.appleTick = 6; spawnApple(); } }
+    if (overworld.visible) { G.appleTick -= dt; if (G.appleTick <= 0 && apples.length < MAX_APPLES) { G.appleTick = 16; spawnApple(); } }
 
     // ---- buffs ----
     for (const k in P.buffs) if (P.buffs[k] > 0) P.buffs[k] = Math.max(0, P.buffs[k] - dt);
@@ -937,8 +985,11 @@
     const it = nearestInteract();
     if (it && el.inv.classList.contains("hidden") && el.shop.classList.contains("hidden")) {
       el.prompt.classList.add("show");
-      el.prompt.innerHTML = it === "shop" ? "Press <kbd>F</kbd> to shop" : it === "dungeon" ? "Press <kbd>F</kbd> to enter the dungeon" : "Press <kbd>F</kbd> to leave the dungeon";
-    } else el.prompt.classList.remove("show");
+      el.prompt.classList.toggle("battle", it === "dungeon");
+      el.prompt.innerHTML = it === "shop" ? "🛒 Shop &mdash; <kbd>F</kbd> or tap"
+        : it === "dungeon" ? "⚔️ Enter the Dungeon &mdash; <kbd>F</kbd> or tap"
+          : "🚪 Leave the dungeon &mdash; <kbd>F</kbd> or tap";
+    } else { el.prompt.classList.remove("show"); el.prompt.classList.remove("battle"); }
 
     // ---- enemies ----
     if (G.mode === "dungeon") {
@@ -1054,6 +1105,7 @@
   el.foodSlot.addEventListener("click", eatFood);
   el.weaponSlot.addEventListener("click", () => toast("Equipped: " + SWORDS[inv.weapon].name));
   Array.from(el.potBar.children).forEach((n, i) => n.addEventListener("click", () => drinkPotion(i)));
+  el.prompt.addEventListener("click", () => { if (!G.paused) interact(); });
   window.addEventListener("pointerdown", () => { Audio_.init(); Audio_.resume(); }, { once: true });
   document.addEventListener("visibilitychange", () => { if (document.hidden && G.mode !== "menu" && !G.paused) togglePause(); });
 
