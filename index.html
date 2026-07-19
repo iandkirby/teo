@@ -307,6 +307,7 @@
     buy() { this.tone(700, 1100, 0.12, "sine", 0.07); },
     win() { this.tone(660, 990, 0.3, "sine", 0.09); },
     portal() { this.tone(200, 600, 0.4, "sine", 0.07); },
+    chop() { this.tone(260, 90, 0.14, "square", 0.07); },
   };
 
   // ---------- renderer / scene / camera ----------
@@ -368,42 +369,61 @@
     }
   })();
 
-  // ---- mine + miner ----
-  const MINE = { x: RX * 0.6, z: -RZ * 0.45 }; MINE.y = surfaceY(MINE.x, MINE.z);
+  // ---- big walk-in mine (solid) + blob miner ----
+  const solids = []; // {x,z,r,off} obstacles the blob bumps into
+  const MINE = { x: RX * 0.58, z: -RZ * 0.42 }; MINE.y = surfaceY(MINE.x, MINE.z);
   const miner = new THREE.Group(); let minerPivot = null;
+  const minerPos = { x: 0, z: 0 };
   (function buildMine() {
     const rockMat = new THREE.MeshStandardMaterial({ color: 0x7d7264, roughness: 1, flatShading: true });
     const rockD = new THREE.MeshStandardMaterial({ color: 0x574f45, roughness: 1, flatShading: true });
     const wood = new THREE.MeshStandardMaterial({ color: 0x8a5a2b, roughness: 0.9 });
-    const g = new THREE.Group(); g.position.set(MINE.x, MINE.y, MINE.z);
-    for (let i = 0; i < 6; i++) { const r = rand(4, 8); const rk = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), i % 2 ? rockMat : rockD); rk.position.set(rand(-6, 9), rand(0, 3), rand(-3, 6)); rk.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); rk.castShadow = true; rk.receiveShadow = true; g.add(rk); }
-    const hole = new THREE.Mesh(new THREE.CircleGeometry(3, 22), new THREE.MeshBasicMaterial({ color: 0x0a0705 })); hole.position.set(-2, 3.2, 6.4); g.add(hole);
-    const post = new THREE.BoxGeometry(0.7, 7, 0.7);
-    const p1 = new THREE.Mesh(post, wood); p1.position.set(-5, 3.4, 6.6); p1.castShadow = true; g.add(p1);
-    const p2 = new THREE.Mesh(post, wood); p2.position.set(1, 3.4, 6.6); p2.castShadow = true; g.add(p2);
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.8, 0.8), wood); beam.position.set(-2, 6.8, 6.6); beam.castShadow = true; g.add(beam);
-    // miner
-    const skin = new THREE.MeshStandardMaterial({ color: 0xf3c493, roughness: 0.8 });
-    const shirt = new THREE.MeshStandardMaterial({ color: 0xd6483b, roughness: 0.8 });
-    const denim = new THREE.MeshStandardMaterial({ color: 0x2f6fb0, roughness: 0.8 });
-    const hat = new THREE.MeshStandardMaterial({ color: 0xffd23f, roughness: 0.6 });
-    miner.position.set(-8, 0, 9.5);
-    const legGeo = new THREE.BoxGeometry(0.7, 1.6, 0.7);
-    for (const lx of [-0.5, 0.5]) { const l = new THREE.Mesh(legGeo, denim); l.position.set(lx, 0.8, 0); l.castShadow = true; miner.add(l); }
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.95, 1.9, 16), shirt); torso.position.y = 2.55; torso.castShadow = true; miner.add(torso);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.85, 20, 16), skin); head.position.y = 4; head.castShadow = true; miner.add(head);
-    const eGeo = new THREE.SphereGeometry(0.11, 8, 6), eMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a });
-    for (const ex of [-0.3, 0.3]) { const e = new THREE.Mesh(eGeo, eMat); e.position.set(ex, 4.05, 0.72); miner.add(e); }
-    const helm = new THREE.Mesh(new THREE.SphereGeometry(0.95, 20, 12, 0, 6.3, 0, Math.PI / 2), hat); helm.position.y = 4.5; helm.castShadow = true; miner.add(helm);
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.12, 0.12, 20), hat); brim.position.set(0, 4.46, 0.14); miner.add(brim);
-    const armGeo = new THREE.BoxGeometry(0.42, 1.5, 0.42);
-    const lArm = new THREE.Mesh(armGeo, shirt); lArm.position.set(-1.15, 2.7, 0.1); lArm.rotation.z = 0.35; lArm.castShadow = true; miner.add(lArm);
-    minerPivot = new THREE.Group(); minerPivot.position.set(1.1, 3.3, 0.2); miner.add(minerPivot);
-    const rArm = new THREE.Mesh(armGeo, shirt); rArm.position.set(0, -0.7, 0.2); rArm.castShadow = true; minerPivot.add(rArm);
-    const pick = new THREE.Group(); pick.position.set(0, -1.4, 0.5);
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 2.4, 10), wood); handle.position.y = -0.6; pick.add(handle);
-    const phead = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.28, 0.28), new THREE.MeshStandardMaterial({ color: 0x9aa0a6, metalness: 0.6, roughness: 0.35 })); phead.position.y = -1.7; pick.add(phead);
-    minerPivot.add(pick); g.add(miner); overworld.add(g);
+    // doorway faces the island centre
+    const doorAng = Math.atan2(10 - MINE.z, 0 - MINE.x);
+    const dxp = Math.cos(doorAng), dzp = Math.sin(doorAng), perpx = -dzp, perpz = dxp;
+    const R = 12, N = 16;
+    for (let i = 0; i < N; i++) {
+      const th = (i / N) * 6.283;
+      let dd = th - doorAng; while (dd > Math.PI) dd -= 6.283; while (dd < -Math.PI) dd += 6.283;
+      if (Math.abs(dd) < 0.72) continue; // leave the doorway open
+      const bx = MINE.x + Math.cos(th) * R, bz = MINE.z + Math.sin(th) * R, sz = rand(4.5, 6.5);
+      const rk = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), i % 2 ? rockMat : rockD);
+      rk.position.set(bx, surfaceY(bx, bz) + sz * 0.25, bz); rk.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3));
+      rk.castShadow = true; rk.receiveShadow = true; overworld.add(rk);
+      solids.push({ x: bx, z: bz, r: sz * 0.72 });
+    }
+    // tall back rocks (mountain)
+    for (let i = 0; i < 3; i++) { const bx = MINE.x - dxp * R * 0.6 + rand(-4, 4), bz = MINE.z - dzp * R * 0.6 + rand(-4, 4), sz = rand(6, 9); const rk = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockD); rk.position.set(bx, surfaceY(bx, bz) + sz * 0.2, bz); rk.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); rk.castShadow = true; overworld.add(rk); }
+    // dark cave floor
+    const floor = new THREE.Mesh(new THREE.CircleGeometry(R - 2.5, 24), new THREE.MeshStandardMaterial({ color: 0x2b2721, roughness: 1 })); floor.rotation.x = -Math.PI / 2; floor.position.set(MINE.x, MINE.y + 0.09, MINE.z); floor.receiveShadow = true; overworld.add(floor);
+    // deep dark hole at the back wall
+    const hole = new THREE.Mesh(new THREE.CircleGeometry(3.6, 22), new THREE.MeshBasicMaterial({ color: 0x090705 }));
+    hole.position.set(MINE.x - dxp * (R - 2), MINE.y + 4, MINE.z - dzp * (R - 2)); hole.lookAt(MINE.x, MINE.y + 4, MINE.z); overworld.add(hole);
+    // doorway posts + beam
+    const doorMidX = MINE.x + dxp * (R - 1.5), doorMidZ = MINE.z + dzp * (R - 1.5);
+    for (const side of [-1, 1]) { const px = doorMidX + perpx * 4.2 * side, pz = doorMidZ + perpz * 4.2 * side; const post = new THREE.Mesh(new THREE.BoxGeometry(0.9, 9, 0.9), wood); post.position.set(px, surfaceY(px, pz) + 4.5, pz); post.castShadow = true; overworld.add(post); solids.push({ x: px, z: pz, r: 1.0 }); }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(9.8, 1.0, 1.0), wood); beam.position.set(doorMidX, MINE.y + 8.4, doorMidZ); beam.rotation.y = -doorAng; beam.castShadow = true; overworld.add(beam);
+
+    // ---- blob miner (a blob in a hard hat, swinging a pickaxe) ----
+    const mx = MINE.x + dxp * (R - 4.5), mz = MINE.z + dzp * (R - 4.5);
+    minerPos.x = mx; minerPos.z = mz;
+    miner.position.set(mx, surfaceY(mx, mz), mz);
+    miner.rotation.y = Math.atan2(0 - mx, 12 - mz); // face the island
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xffb066, roughness: 0.3 });
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x0e1418 });
+    const body = new THREE.Mesh(new THREE.SphereGeometry(1.9, 32, 24), bodyMat); body.scale.y = 0.82; body.position.y = 1.9 * 0.82; body.castShadow = true; body.receiveShadow = true; miner.add(body);
+    for (const sx of [-0.72, 0.72]) { const e = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 12), eyeMat); e.position.set(sx, 1.85, 1.5); miner.add(e); const s = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff })); s.position.set(sx + 0.1, 1.98, 1.68); miner.add(s); }
+    const smile = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.11, 8, 18, Math.PI), eyeMat); smile.rotation.z = Math.PI; smile.position.set(0, 1.32, 1.62); miner.add(smile);
+    const hatMat = new THREE.MeshStandardMaterial({ color: 0xffd23f, roughness: 0.5 });
+    const helm = new THREE.Mesh(new THREE.SphereGeometry(1.28, 20, 12, 0, 6.3, 0, Math.PI / 2), hatMat); helm.position.y = 2.35; helm.castShadow = true; miner.add(helm);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.55, 0.18, 20), hatMat); brim.position.set(0, 2.28, 0.25); miner.add(brim);
+    const ridge = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.55, 2.5), hatMat); ridge.position.set(0, 2.9, 0); miner.add(ridge);
+    minerPivot = new THREE.Group(); minerPivot.position.set(1.6, 1.7, 0.9); miner.add(minerPivot);
+    const pick = new THREE.Group(); pick.position.set(0, -1.2, 0);
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 2.8, 10), wood); handle.position.y = -0.4; pick.add(handle);
+    const phead = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.32, 0.32), new THREE.MeshStandardMaterial({ color: 0x9aa0a6, metalness: 0.6, roughness: 0.35 })); phead.position.y = -1.7; pick.add(phead);
+    minerPivot.add(pick);
+    overworld.add(miner);
   })();
 
   // ---- shop stall ----
@@ -430,21 +450,33 @@
 
   // ---- dungeon portal (in overworld) ----
   const PORTAL = { x: 0, z: RZ * 0.72 }; PORTAL.y = surfaceY(PORTAL.x, PORTAL.z); PORTAL.r = 8;
-  let portalSwirl = null;
+  let portalSwirl = null, portalRing = null;
   (function buildPortal() {
     const g = new THREE.Group(); g.position.set(PORTAL.x, PORTAL.y, PORTAL.z);
     const stone = new THREE.MeshStandardMaterial({ color: 0x555063, roughness: 1, flatShading: true });
-    for (const sx of [-3.4, 3.4]) { const col = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.3, 8, 8), stone); col.position.set(sx, 4, 0); col.castShadow = true; g.add(col); }
-    const arch = new THREE.Mesh(new THREE.TorusGeometry(3.4, 1.1, 8, 20, Math.PI), stone); arch.position.set(0, 8, 0); g.add(arch);
-    const swirl = new THREE.Mesh(new THREE.CircleGeometry(3.2, 32), new THREE.MeshBasicMaterial({ color: 0x9a5cff, transparent: true, opacity: 0.8 })); swirl.position.set(0, 4.4, 0.1); g.add(swirl);
-    portalSwirl = swirl;
-    const pl = new THREE.PointLight(0xb06cff, 1.2, 40); pl.position.set(0, 5, 2); g.add(pl);
+    const W = 3, Hb = 4.4, RA = W + 0.55, tube = 0.72;
+    // straight side columns
+    for (const sx of [-1, 1]) { const col = new THREE.Mesh(new THREE.BoxGeometry(1.35, Hb + 0.4, 1.35), stone); col.position.set(sx * RA, (Hb + 0.4) / 2, 0); col.castShadow = true; g.add(col); }
+    // semicircular arch that caps the doorway
+    const arch = new THREE.Mesh(new THREE.TorusGeometry(RA, tube, 10, 30, Math.PI), stone); arch.position.set(0, Hb, 0); g.add(arch);
+    // base blocks
+    for (const sx of [-1, 1]) { const b = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.7, 1.7), stone); b.position.set(sx * RA, 0.35, 0); b.castShadow = true; g.add(b); }
+    // purple portal surface shaped to the opening (rectangle + semicircle top)
+    const shape = new THREE.Shape();
+    shape.moveTo(-W, 0.25); shape.lineTo(-W, Hb); shape.absarc(0, Hb, W, Math.PI, 0, true); shape.lineTo(W, 0.25); shape.lineTo(-W, 0.25);
+    portalSwirl = new THREE.Mesh(new THREE.ShapeGeometry(shape, 20), new THREE.MeshBasicMaterial({ color: 0x8a3fff, transparent: true, opacity: 0.82, side: THREE.DoubleSide }));
+    portalSwirl.position.set(0, 0, 0.05); g.add(portalSwirl);
+    // swirling arcs inside the frame
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xd0b0ff, transparent: true, opacity: 0.55, side: THREE.DoubleSide });
+    portalRing = new THREE.Group(); portalRing.position.set(0, Hb * 0.6, 0.12);
+    for (let i = 0; i < 2; i++) { const arc = new THREE.Mesh(new THREE.RingGeometry(0.7 + i * 0.85, 1.05 + i * 0.85, 22, 1, i * 0.6, Math.PI * 1.35), ringMat); portalRing.add(arc); }
+    g.add(portalRing);
+    const pl = new THREE.PointLight(0xb06cff, 1.5, 48); pl.position.set(0, Hb * 0.7, 2.6); g.add(pl);
     overworld.add(g);
   })();
 
   // ---- trees (bushy / pine / palm) + solid obstacles ----
   const trees = [];
-  const solids = []; // {x,z,r} things the blob bumps into
   function farFromStuff(x, z, pad) {
     return dist2(x, z, MINE.x, MINE.z) > pad && dist2(x, z, SHOP.x, SHOP.z) > pad &&
       dist2(x, z, PORTAL.x, PORTAL.z) > pad && dist2(x, z, 0, 12) > 70;
@@ -494,7 +526,8 @@
       const type = types[Math.floor(rand(0, types.length))];
       const tt = makeTree(type);
       tt.g.position.set(x, surfaceY(x, z), z); tt.g.rotation.y = rand(0, 6.28); overworld.add(tt.g);
-      trees.push({ x, z, r: 3.2, h: tt.h, type }); solids.push({ x, z, r: 1.4 }); placed++;
+      const solid = { x, z, r: 1.4, off: false }; solids.push(solid);
+      trees.push({ x, z, r: 3.2, h: tt.h, type, group: tt.g, solid, chopped: false, regrow: 0 }); placed++;
     }
   })();
 
@@ -515,8 +548,9 @@
   const appleMat = new THREE.MeshStandardMaterial({ color: 0xe23b3b, roughness: 0.4 });
   const leafMat = new THREE.MeshStandardMaterial({ color: 0x4faa3a, roughness: 0.7 });
   function spawnApple() {
-    if (!trees.length || apples.length >= MAX_APPLES) return;
-    const t = trees[Math.floor(rand(0, trees.length))];
+    if (apples.length >= MAX_APPLES) return;
+    const avail = trees.filter(t => !t.chopped); if (!avail.length) return;
+    const t = avail[Math.floor(rand(0, avail.length))];
     const off = rand(0, t.r * 0.7), oa = rand(0, 6.28);
     const p = { x: t.x + Math.cos(oa) * off, z: t.z + Math.sin(oa) * off }; clampIsland(p);
     const g = new THREE.Group();
@@ -586,6 +620,13 @@
     if (weaponMesh) { weaponPivot.remove(weaponMesh); weaponMesh.traverse(o => { if (o.geometry) o.geometry.dispose && o.geometry.dispose(); }); weaponMesh = null; }
     if (!sword) return;
     const g = new THREE.Group();
+    if (sword.isAxe) {
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 3.6, 8), new THREE.MeshStandardMaterial({ color: 0x6b4a25 })); handle.position.y = 1.5; handle.castShadow = true; g.add(handle);
+      const headMat = new THREE.MeshStandardMaterial({ color: sword.color, metalness: 0.6, roughness: 0.35 });
+      const ah = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.2, 0.24), headMat); ah.position.set(0.35, 3.1, 0); g.add(ah);
+      const blade2 = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.05, 1.3, 3), headMat); blade2.rotation.z = -Math.PI / 2; blade2.position.set(1.0, 3.1, 0); g.add(blade2);
+      g.rotation.set(-0.32, 0, -0.62); weaponMesh = g; weaponPivot.add(g); return;
+    }
     const blade = new THREE.Mesh(new THREE.BoxGeometry(0.28, 3.4, 0.14), new THREE.MeshStandardMaterial({ color: sword.color, metalness: 0.6, roughness: 0.3, emissive: sword.color, emissiveIntensity: 0.08 }));
     blade.position.y = 2; blade.castShadow = true; g.add(blade);
     const tip = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.6, 4), new THREE.MeshStandardMaterial({ color: sword.color, metalness: 0.6, roughness: 0.3 })); tip.position.y = 3.9; g.add(tip);
@@ -597,6 +638,7 @@
   // ============================================================ ITEMS / ECONOMY
   const SWORDS = {
     wood: { id: "wood", name: "Wooden Sword", emoji: "🗡️", base: 6, step: 3, cost: 15, color: 0xb07a44 },
+    axe: { id: "axe", name: "Chopper Axe", emoji: "🪓", base: 8, step: 3, cost: 45, color: 0x9298a0, isAxe: true, desc: "Chops trees in the world!" },
     iron: { id: "iron", name: "Iron Sword", emoji: "⚔️", base: 11, step: 4, cost: 70, color: 0xcdd6e0 },
     diamond: { id: "diamond", name: "Diamond Sword", emoji: "🔷", base: 18, step: 6, cost: 200, color: 0x6ff0ff },
   };
@@ -752,7 +794,7 @@
     if (shopCat === "sword") {
       for (const id in SWORDS) {
         const s = SWORDS[id], o = owned.swords[id];
-        if (!o || !o.owned) items.push({ emoji: s.emoji, nm: s.name, ds: "Damage " + s.base, cost: s.cost, act: () => { giveSword(id); }, buyLbl: "Buy" });
+        if (!o || !o.owned) items.push({ emoji: s.emoji, nm: s.name, ds: "Damage " + s.base + (s.desc ? " · " + s.desc : ""), cost: s.cost, act: () => { giveSword(id); }, buyLbl: "Buy" });
         else { const cost = upgradeCost(s.cost, o.level + 1); items.push({ emoji: s.emoji, nm: s.name + " Lv." + o.level, ds: "Damage " + swordDamage(id) + " → " + (swordDamage(id) + s.step), cost, act: () => { o.level++; if (inv.weapon === id) buildWeaponMesh(SWORDS[id]); }, buyLbl: "Upgrade" }); }
       }
     } else if (shopCat === "potion") {
@@ -848,11 +890,22 @@
     }
   }
 
+  function chopTree(t) {
+    t.chopped = true; t.group.visible = false; t.solid.off = true; t.regrow = 15 + Math.random() * 8;
+    hitSpark(t.x, surfaceY(t.x, t.z) + 3, t.z, 0x4faa3a); hitSpark(t.x, surfaceY(t.x, t.z) + 1.5, t.z, 0x8a5a34);
+    Audio_.chop(); P.gold += 2; store.set("blob_gold", String(P.gold)); refreshHUD(); toast("Timber! Chopped a tree (+2 gold)");
+  }
+  function chopNearbyTree() {
+    const reach = 7.5, fx = Math.sin(P.heading), fz = Math.cos(P.heading);
+    let best = null, bestD = Infinity;
+    for (const t of trees) { if (t.chopped) continue; const dx = t.x - P.x, dz = t.z - P.z, d = Math.hypot(dx, dz); if (d > reach + 1.6) continue; const dot = (dx / (d || 1)) * fx + (dz / (d || 1)) * fz; if (dot < -0.15) continue; if (d < bestD) { bestD = d; best = t; } }
+    if (best) chopTree(best); else toast("Face a tree to chop it");
+  }
   function doAttack(type) {
     if (P.attackCd > 0) return;
     P.attackCd = type === "spin" ? 0.7 : 0.42; P.swing = 1; P.swingType = type === "spin" ? 1 : 0;
     type === "spin" ? Audio_.spin() : Audio_.slash();
-    if (G.mode !== "dungeon") return; // swing looks fun anywhere, but you only deal damage in the dungeon
+    if (G.mode !== "dungeon") { if (inv.weapon === "axe") chopNearbyTree(); return; } // damage only in the dungeon
     let dmg = swordDamage(inv.weapon);
     if (P.buffs.strength > 0) dmg *= 1.7;
     const reach = 6.5, fx = Math.sin(P.heading), fz = Math.cos(P.heading);
@@ -959,7 +1012,8 @@
       wp.needsUpdate = true;
     }
     if (minerPivot) minerPivot.rotation.x = -0.5 + Math.sin(t * 3.2) * 0.9;
-    if (portalSwirl) { portalSwirl.rotation.z += dt * 1.2; portalSwirl.material.opacity = 0.6 + Math.sin(t * 3) * 0.2; }
+    if (portalSwirl) portalSwirl.material.opacity = 0.72 + Math.sin(t * 3) * 0.14;
+    if (portalRing) portalRing.rotation.z -= dt * 1.3;
     if (dunExitSwirl) dunExitSwirl.rotation.z -= dt * 1.4;
 
     if (G.mode === "menu") { menuCam(now); return; }
@@ -967,10 +1021,11 @@
 
     // ---- miner gold (overworld only, but keep passive everywhere) ----
     G.minerTick -= dt;
-    if (G.minerTick <= 0) { G.minerTick = 2.6; P.gold += owned.minerLevel; store.set("blob_gold", String(P.gold)); if (overworld.visible) popCoin(MINE.x - 8, MINE.y, MINE.z + 9, 1); refreshHUD(); }
+    if (G.minerTick <= 0) { G.minerTick = 2.6; P.gold += owned.minerLevel; store.set("blob_gold", String(P.gold)); if (overworld.visible) popCoin(minerPos.x, MINE.y + 2, minerPos.z, 1); refreshHUD(); }
 
     // ---- apples respawn ----
     if (overworld.visible) { G.appleTick -= dt; if (G.appleTick <= 0 && apples.length < MAX_APPLES) { G.appleTick = 16; spawnApple(); } }
+    if (overworld.visible) for (const tr of trees) if (tr.chopped) { tr.regrow -= dt; if (tr.regrow <= 0) { tr.chopped = false; tr.group.visible = true; tr.solid.off = false; hitSpark(tr.x, surfaceY(tr.x, tr.z) + 2, tr.z, 0x62b84a); } }
 
     // ---- buffs ----
     for (const k in P.buffs) if (P.buffs[k] > 0) P.buffs[k] = Math.max(0, P.buffs[k] - dt);
@@ -984,7 +1039,7 @@
     P.x += P.vx * dt; P.z += P.vz * dt;
     if (G.mode === "overworld") {
       clampIsland(P);
-      for (const s of solids) { const dx = P.x - s.x, dz = P.z - s.z, d = Math.hypot(dx, dz), min = BLOB_R * 0.7 + s.r; if (d < min && d > 0.0001) { const push = min - d; P.x += (dx / d) * push; P.z += (dz / d) * push; } }
+      for (const s of solids) { if (s.off) continue; const dx = P.x - s.x, dz = P.z - s.z, d = Math.hypot(dx, dz), min = BLOB_R * 0.7 + s.r; if (d < min && d > 0.0001) { const push = min - d; P.x += (dx / d) * push; P.z += (dz / d) * push; } }
       clampIsland(P);
     } else { P.x = clamp(P.x, -DUN.W / 2 + 3, DUN.W / 2 - 3); P.z = clamp(P.z, -DUN.D / 2 + 3, DUN.D / 2 - 3); }
 
