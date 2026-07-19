@@ -442,17 +442,48 @@
     overworld.add(g);
   })();
 
-  // ---- trees ----
+  // ---- trees (bushy / pine / palm) + solid obstacles ----
   const trees = [];
+  const solids = []; // {x,z,r} things the blob bumps into
   function farFromStuff(x, z, pad) {
     return dist2(x, z, MINE.x, MINE.z) > pad && dist2(x, z, SHOP.x, SHOP.z) > pad &&
       dist2(x, z, PORTAL.x, PORTAL.z) > pad && dist2(x, z, 0, 12) > 70;
   }
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8a5a34, roughness: 0.9, flatShading: true });
+  const trunkDark = new THREE.MeshStandardMaterial({ color: 0x6f4522, roughness: 0.9, flatShading: true });
+  const leafMats = [0x4faa3a, 0x3f9a34, 0x62b84a].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85, flatShading: true }));
+  const pineMats = [0x2f7d3a, 0x35672f, 0x3f8a3e].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85, flatShading: true }));
+  function makeTree(type) {
+    const g = new THREE.Group(); let h;
+    if (type === "pine") {
+      h = rand(6, 8.5);
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.7, h, 8), trunkDark); tr.position.y = h / 2; tr.castShadow = true; g.add(tr);
+      for (let k = 0; k < 4; k++) { const cone = new THREE.Mesh(new THREE.ConeGeometry(3.2 - k * 0.6, 2.6 - k * 0.2, 9), pineMats[k % 3]); cone.position.y = h * 0.55 + k * 1.7; cone.castShadow = true; g.add(cone); }
+    } else if (type === "palm") {
+      h = rand(7, 9.5); let topX = 0;
+      for (let s = 0; s < 6; s++) { const off = Math.sin(s * 0.45) * 0.5; const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.42, h / 6 + 0.05, 7), trunkMat); seg.position.set(off, h / 12 + s * (h / 6), 0); seg.castShadow = true; g.add(seg); topX = off; }
+      const top = new THREE.Group(); top.position.set(topX, h, 0);
+      for (let f = 0; f < 8; f++) {
+        const yaw = new THREE.Group(); yaw.rotation.y = (f / 8) * 6.28;
+        const tilt = new THREE.Group(); tilt.rotation.x = -1.05;
+        const frond = new THREE.Mesh(new THREE.ConeGeometry(0.5, 4.2, 5), leafMats[f % 3]); frond.scale.set(0.55, 1, 0.65); frond.position.y = 2.1; frond.castShadow = true;
+        tilt.add(frond); yaw.add(tilt); top.add(yaw);
+      }
+      for (let cn = 0; cn < 3; cn++) { const co = new THREE.Mesh(new THREE.SphereGeometry(0.42, 8, 6), trunkDark); co.position.set(rand(-0.5, 0.5), -0.3, rand(-0.5, 0.5)); top.add(co); }
+      g.add(top);
+    } else {
+      h = rand(4.5, 6.5);
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.85, h, 8), trunkMat); tr.position.y = h / 2; tr.castShadow = true; g.add(tr);
+      const canopy = new THREE.Group(); canopy.position.y = h;
+      for (let k = 0; k < 3; k++) { const leaf = new THREE.Mesh(new THREE.IcosahedronGeometry(rand(2.2, 3.4), 0), leafMats[k % 3]); leaf.position.set(rand(-1.4, 1.4), rand(-0.4, 1.8), rand(-1.4, 1.4)); leaf.castShadow = true; canopy.add(leaf); }
+      g.add(canopy);
+    }
+    return { g, h };
+  }
   (function buildTrees() {
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8a5a34, roughness: 0.9, flatShading: true });
-    const leafMats = [0x4faa3a, 0x3f9a34, 0x62b84a].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85, flatShading: true }));
+    const types = ["bushy", "pine", "palm", "bushy", "pine"];
     let placed = 0, tries = 0;
-    while (placed < 8 && tries < 240) {
+    while (placed < 9 && tries < 280) {
       tries++;
       const a = rand(0, 6.28), r = Math.sqrt(rand(0.05, 1)) * WALK * 0.92;
       const x = Math.cos(a) * RX * r, z = Math.sin(a) * RZ * r;
@@ -460,30 +491,24 @@
       let tooClose = false;
       for (const t of trees) if (dist2(x, z, t.x, t.z) < 250) { tooClose = true; break; }
       if (tooClose) continue;
-      const h = rand(4.5, 7), g = new THREE.Group();
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.85, h, 8), trunkMat);
-      trunk.position.y = h / 2; trunk.castShadow = true; g.add(trunk);
-      const canopy = new THREE.Group(); canopy.position.y = h;
-      for (let k = 0; k < 3; k++) {
-        const leaf = new THREE.Mesh(new THREE.IcosahedronGeometry(rand(2.2, 3.4), 0), leafMats[k % leafMats.length]);
-        leaf.position.set(rand(-1.4, 1.4), rand(-0.4, 1.8), rand(-1.4, 1.4)); leaf.castShadow = true; canopy.add(leaf);
-      }
-      g.add(canopy); g.position.set(x, surfaceY(x, z), z); overworld.add(g);
-      trees.push({ x, z, r: 3.4 }); placed++;
+      const type = types[Math.floor(rand(0, types.length))];
+      const tt = makeTree(type);
+      tt.g.position.set(x, surfaceY(x, z), z); tt.g.rotation.y = rand(0, 6.28); overworld.add(tt.g);
+      trees.push({ x, z, r: 3.2, h: tt.h, type }); solids.push({ x, z, r: 1.4 }); placed++;
     }
   })();
 
-  // ---- ground detail: dirt patches, rocks, pebbles ----
+  // ---- ground detail: dirt patches, rocks, pebbles (rocks are solid) ----
   (function groundDetail() {
     const dirtMats = [0x9c7a4d, 0x86663c, 0xab8757].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 1 }));
     const rockMats = [0x8f8a82, 0x736e66, 0xa39d92].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 1, flatShading: true }));
     const spot = () => { const a = rand(0, 6.28), r = Math.sqrt(rand(0, 1)) * WALK; return { x: Math.cos(a) * RX * r, z: Math.sin(a) * RZ * r }; };
     for (let i = 0; i < 18; i++) { const s = spot(); const patch = new THREE.Mesh(new THREE.CircleGeometry(rand(1.6, 3.8), 10), dirtMats[i % 3]); patch.rotation.set(-Math.PI / 2, 0, rand(0, 6.28)); patch.position.set(s.x, surfaceY(s.x, s.z) + 0.06, s.z); patch.receiveShadow = true; overworld.add(patch); }
-    for (let i = 0; i < 16; i++) { const s = spot(), sz = rand(0.6, 1.8); const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMats[i % 3]); rock.position.set(s.x, surfaceY(s.x, s.z) + sz * 0.35, s.z); rock.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); rock.castShadow = true; rock.receiveShadow = true; overworld.add(rock); }
+    for (let i = 0; i < 16; i++) { const s = spot(), sz = rand(0.7, 1.9); const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMats[i % 3]); rock.position.set(s.x, surfaceY(s.x, s.z) + sz * 0.35, s.z); rock.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); rock.castShadow = true; rock.receiveShadow = true; overworld.add(rock); if (farFromStuff(s.x, s.z, 60)) solids.push({ x: s.x, z: s.z, r: sz * 0.85 }); }
     for (let i = 0; i < 34; i++) { const s = spot(), sz = rand(0.18, 0.44); const peb = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMats[i % 3]); peb.position.set(s.x, surfaceY(s.x, s.z) + sz * 0.5, s.z); peb.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); overworld.add(peb); }
   })();
 
-  // ---- apples (rare, and only under trees) ----
+  // ---- apples: fall from trees, bounce, then can be picked up ----
   const apples = [];
   const MAX_APPLES = 3;
   const appleGeo = new THREE.SphereGeometry(0.8, 14, 12);
@@ -492,12 +517,15 @@
   function spawnApple() {
     if (!trees.length || apples.length >= MAX_APPLES) return;
     const t = trees[Math.floor(rand(0, trees.length))];
-    const off = rand(0, t.r), oa = rand(0, 6.28);
+    const off = rand(0, t.r * 0.7), oa = rand(0, 6.28);
     const p = { x: t.x + Math.cos(oa) * off, z: t.z + Math.sin(oa) * off }; clampIsland(p);
     const g = new THREE.Group();
     const body = new THREE.Mesh(appleGeo, appleMat); body.castShadow = true; g.add(body);
     const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.25, 8, 6), leafMat); leaf.scale.set(1, 0.4, 0.6); leaf.position.set(0.2, 0.7, 0); g.add(leaf);
-    g.position.set(p.x, surfaceY(p.x, p.z) + 1, p.z); g.userData = { x: p.x, z: p.z, ph: rand(0, 6.28) }; overworld.add(g); apples.push(g);
+    const groundY = surfaceY(p.x, p.z) + 1, startY = surfaceY(t.x, t.z) + t.h + rand(0.5, 1.8);
+    g.position.set(p.x, startY, p.z);
+    g.userData = { x: p.x, z: p.z, ph: rand(0, 6.28), y: startY, vy: 0, groundY, settled: false };
+    overworld.add(g); apples.push(g);
   }
   for (let i = 0; i < MAX_APPLES; i++) spawnApple();
 
@@ -762,17 +790,21 @@
   const coins = [];
   const hits = [];
   const enemyGeo = new THREE.SphereGeometry(1, 24, 18);
-  function spawnEnemy(x, z, hp, hue) {
+  function spawnEnemy(x, z, hp, hue, boss) {
     const g = new THREE.Group();
-    const scale = clamp(hp / 26, 0.8, 1.9);
-    const mesh = new THREE.Mesh(enemyGeo, new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(hue, 0.6, 0.55), roughness: 0.4 }));
+    const scale = boss ? 3.1 : clamp(hp / 26, 0.8, 1.9);
+    const col = boss ? new THREE.Color().setHSL(0.98, 0.55, 0.32) : new THREE.Color().setHSL(hue, 0.6, 0.55);
+    const mesh = new THREE.Mesh(enemyGeo, new THREE.MeshStandardMaterial({ color: col, roughness: 0.4, emissive: boss ? 0x330000 : 0x000000 }));
     mesh.scale.set(BLOB_R * scale, BLOB_R * scale * 0.82, BLOB_R * scale); mesh.castShadow = true; g.add(mesh);
-    const eGeo = new THREE.SphereGeometry(0.34 * scale, 12, 10), eMat = new THREE.MeshStandardMaterial({ color: 0x120000 });
+    const eGeo = new THREE.SphereGeometry(0.34 * scale, 12, 10), eMat = new THREE.MeshStandardMaterial({ color: boss ? 0xffe000 : 0x120000 });
     for (const sx of [-0.8, 0.8]) { const e = new THREE.Mesh(eGeo, eMat); e.position.set(sx * scale, 0.5 * scale, BLOB_R * scale * 0.8); g.add(e); }
-    // angry brow
-    const brow = new THREE.Mesh(new THREE.BoxGeometry(2.4 * scale, 0.24, 0.2), eMat); brow.position.set(0, 1.15 * scale, BLOB_R * scale * 0.7); brow.rotation.z = 0; g.add(brow);
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(2.4 * scale, 0.24, 0.2), new THREE.MeshStandardMaterial({ color: 0x120000 })); brow.position.set(0, 1.15 * scale, BLOB_R * scale * 0.7); g.add(brow);
+    if (boss) { const hornMat = new THREE.MeshStandardMaterial({ color: 0x2a1010, roughness: 0.6 }); for (const hx of [-1, 1]) { const horn = new THREE.Mesh(new THREE.ConeGeometry(0.4 * scale, 1.4 * scale, 8), hornMat); horn.position.set(hx * 1.1 * scale, 1.7 * scale, 0.2); horn.rotation.z = hx * -0.3; horn.castShadow = true; g.add(horn); } }
     dungeon.add(g);
-    enemies.push({ g, mesh, x, z, vx: 0, vz: 0, hp, maxHp: hp, r: BLOB_R * scale, hue, hurtCd: 0, poison: 0, flash: 0, dead: false, jy: 0, jvy: 0 });
+    enemies.push({
+      g, mesh, x, z, vx: 0, vz: 0, hp, maxHp: hp, r: BLOB_R * scale, hue, boss: !!boss, hurtCd: 0, poison: 0, flash: 0, dead: false, jy: 0, jvy: 0,
+      contact: boss ? 10 + dunWave * 2 : 5 + dunWave * 1.5, reward: boss ? 30 + dunWave * 6 : 3 + dunWave + (hp / 12 | 0), speedMul: boss ? 0.72 : 1,
+    });
   }
   function popCoin(x, y, z, n) {
     for (let i = 0; i < clamp(n, 1, 6); i++) {
@@ -805,13 +837,15 @@
   }
   function nextWave() {
     dunWave++;
-    const count = 2 + dunWave;
-    const hpBase = 18 + dunWave * 7;
-    for (let i = 0; i < count; i++) {
-      const a = (i / count) * 6.28 + rand(-0.4, 0.4), r = rand(16, 28);
-      spawnEnemy(Math.cos(a) * r, Math.sin(a) * r - 6, hpBase + rand(-4, 8), Math.random());
+    if (dunWave % 4 === 0) {
+      banner("⚠️ BOSS WAVE " + dunWave + "!", 1400);
+      spawnEnemy(0, -8, 130 + dunWave * 22, 0.0, true);
+      for (let i = 0; i < 2; i++) { const a = rand(0, 6.28); spawnEnemy(Math.cos(a) * 20, Math.sin(a) * 20 - 6, 20 + dunWave * 6, Math.random()); }
+    } else {
+      const count = 2 + dunWave, hpBase = 18 + dunWave * 7;
+      for (let i = 0; i < count; i++) { const a = (i / count) * 6.28 + rand(-0.4, 0.4), r = rand(16, 28); spawnEnemy(Math.cos(a) * r, Math.sin(a) * r - 6, hpBase + rand(-4, 8), Math.random()); }
+      banner("Wave " + dunWave, 900);
     }
-    banner("Wave " + dunWave, 900);
   }
 
   function doAttack(type) {
@@ -842,9 +876,10 @@
   function surfaceYd() { return G.mode === "dungeon" ? 0 : surfaceY(P.x, P.z); }
   function killEnemy(e) {
     if (e.dead) return; e.dead = true;
-    const reward = 3 + dunWave + (e.maxHp / 12 | 0);
+    const reward = e.reward != null ? e.reward : (3 + dunWave + (e.maxHp / 12 | 0));
     P.gold += reward; store.set("blob_gold", String(P.gold));
-    popCoin(e.x, 0, e.z, 3); hitSpark(e.x, 3, e.z, new THREE.Color().setHSL(e.hue, 0.7, 0.6).getHex());
+    popCoin(e.x, 0, e.z, e.boss ? 6 : 3); hitSpark(e.x, 3, e.z, new THREE.Color().setHSL(e.hue, 0.7, 0.6).getHex());
+    if (e.boss) { banner("👑 BOSS DEFEATED! +" + reward + " gold", 1800); Audio_.win(); }
     dungeon.remove(e.g);
     refreshHUD();
   }
@@ -947,8 +982,11 @@
     P.vx = lerp(P.vx, iv.x * spd, clamp(dt * 12, 0, 1));
     P.vz = lerp(P.vz, iv.z * spd, clamp(dt * 12, 0, 1));
     P.x += P.vx * dt; P.z += P.vz * dt;
-    if (G.mode === "overworld") clampIsland(P);
-    else { P.x = clamp(P.x, -DUN.W / 2 + 3, DUN.W / 2 - 3); P.z = clamp(P.z, -DUN.D / 2 + 3, DUN.D / 2 - 3); }
+    if (G.mode === "overworld") {
+      clampIsland(P);
+      for (const s of solids) { const dx = P.x - s.x, dz = P.z - s.z, d = Math.hypot(dx, dz), min = BLOB_R * 0.7 + s.r; if (d < min && d > 0.0001) { const push = min - d; P.x += (dx / d) * push; P.z += (dz / d) * push; } }
+      clampIsland(P);
+    } else { P.x = clamp(P.x, -DUN.W / 2 + 3, DUN.W / 2 - 3); P.z = clamp(P.z, -DUN.D / 2 + 3, DUN.D / 2 - 3); }
 
     const moveSpd = Math.hypot(P.vx, P.vz);
     P.moving = lerp(P.moving, moveSpd > 1 ? 1 : 0, clamp(dt * 8, 0, 1));
@@ -977,8 +1015,15 @@
 
     // ---- apples pickup ----
     if (overworld.visible) for (let i = apples.length - 1; i >= 0; i--) {
-      const a = apples[i]; a.rotation.y += dt; a.position.y = surfaceY(a.userData.x, a.userData.z) + 1 + Math.sin(t * 2 + a.userData.ph) * 0.2;
-      if (dist2(P.x, P.z, a.userData.x, a.userData.z) < (BLOB_R + 1.4) * (BLOB_R + 1.4)) { giveFood("apple", 1); Audio_.eat(); hitSpark(a.userData.x, a.position.y, a.userData.z, 0xe23b3b); overworld.remove(a); apples.splice(i, 1); toast("Picked an apple!"); }
+      const a = apples[i], u = a.userData;
+      if (!u.settled) {
+        u.vy -= GRAVITY * dt; u.y += u.vy * dt;
+        if (u.y <= u.groundY) { u.y = u.groundY; if (u.vy < -3) { u.vy = -u.vy * 0.45; Audio_.land(); } else { u.vy = 0; u.settled = true; } }
+        a.position.y = u.y; a.rotation.x += dt * 5; a.rotation.z += dt * 3;
+      } else {
+        a.rotation.y += dt; a.position.y = u.groundY + Math.sin(t * 2 + u.ph) * 0.18;
+      }
+      if (dist2(P.x, P.z, u.x, u.z) < (BLOB_R + 1.4) * (BLOB_R + 1.4)) { giveFood("apple", 1); Audio_.eat(); hitSpark(u.x, a.position.y, u.z, 0xe23b3b); overworld.remove(a); apples.splice(i, 1); toast("Picked an apple!"); }
     }
 
     // ---- interaction prompt ----
@@ -998,7 +1043,7 @@
         if (e.dead) continue; alive++;
         // move toward player
         const dx = P.x - e.x, dz = P.z - e.z, d = Math.hypot(dx, dz) || 1;
-        const es = 8 + dunWave * 0.5;
+        const es = (8 + dunWave * 0.5) * e.speedMul;
         e.vx = lerp(e.vx, (dx / d) * es, clamp(dt * 3, 0, 1));
         e.vz = lerp(e.vz, (dz / d) * es, clamp(dt * 3, 0, 1));
         e.x += e.vx * dt; e.z += e.vz * dt;
@@ -1013,7 +1058,7 @@
         // contact damage
         if (e.hurtCd > 0) e.hurtCd -= dt;
         if (d < e.r + BLOB_R && e.hurtCd <= 0) {
-          e.hurtCd = 0.9; const dmg = 5 + dunWave * 1.5;
+          e.hurtCd = 0.9; const dmg = e.contact;
           P.hp -= dmg; P.flash = 0.4; P.hurtCd = 0.3; Audio_.hurt();
           P.vx -= (dx / d) * 6; P.vz -= (dz / d) * 6;
           refreshHUD();
@@ -1038,9 +1083,11 @@
   }
 
   function faint() {
-    banner("You fainted! Back to the island 🌴", 1800); Audio_.hurt();
+    const lost = Math.round(P.gold * 0.3);
+    P.gold = Math.max(0, P.gold - lost); store.set("blob_gold", String(P.gold));
+    banner("💀 You fainted! Lost " + lost + " gold", 2000); Audio_.hurt();
     P.hp = P.maxHp; refreshHUD();
-    setTimeout(() => { if (G.mode === "dungeon") exitDungeon(); }, 900);
+    setTimeout(() => { if (G.mode === "dungeon") exitDungeon(); }, 1000);
   }
 
   function followCam(dt) {
