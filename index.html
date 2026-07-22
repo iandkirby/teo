@@ -153,6 +153,18 @@
     #hotbar { gap: 10px; bottom: 12px; }
     #topleft { top: 10px; left: 10px; }
   }
+  #resRow { display: flex; gap: 7px; flex-wrap: wrap; }
+  .chip.res { padding: 6px 12px; font-size: 17px; }
+  .chip.res .ricon { font-size: 15px; }
+  .costs { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; }
+  .cost { display: flex; align-items: center; gap: 8px; background: var(--slot); border: 2px solid var(--slot-border); border-radius: 12px; padding: 9px 14px; font-size: 17px; font-variant-numeric: tabular-nums; }
+  .cost .ce { font-size: 20px; }
+  .cost .cl { color: var(--muted); font-weight: 700; font-size: 14px; }
+  .cost.ok { border-color: rgba(87,201,107,0.6); } .cost.ok b { color: #3a9a4c; }
+  .cost.no b { color: var(--danger); }
+  @media (max-width: 560px) {
+    .chip.res { font-size: 14px; padding: 5px 9px; }
+  }
   @media (prefers-reduced-motion: reduce) { button.play, .toast, #banner { transition: none; } }
 </style>
 
@@ -160,7 +172,11 @@
 
 <div id="hud" class="hidden">
   <div id="topleft">
-    <div class="chip" id="goldChip"><span class="coin"></span><span id="goldCount">0</span></div>
+    <div id="resRow">
+      <div class="chip res" id="goldChip"><span class="coin"></span><span id="goldCount">0</span></div>
+      <div class="chip res"><span class="ricon">🪵</span><span id="woodCount">0</span></div>
+      <div class="chip res"><span class="ricon">🪨</span><span id="stoneCount">0</span></div>
+    </div>
     <div id="hpWrap" style="position:relative"><div id="hpBar"></div><div id="hpText">100 / 100</div></div>
     <div id="buffs"></div>
   </div>
@@ -249,6 +265,15 @@
   </div>
 </div>
 
+<!-- Expand world -->
+<div class="overlay hidden" id="expand">
+  <div class="panel">
+    <h2>Grow your World 🌱</h2>
+    <div id="expandBody"></div>
+    <button class="ghost" id="expandClose" style="margin-top:14px">Close &nbsp;(F)</button>
+  </div>
+</div>
+
 </head>
 <body>
 <script>
@@ -271,15 +296,35 @@
   };
 
   // ---------- config / math ----------
-  const RX = 62, RZ = 44, DOME = 8, WATER_Y = 1.0, WALK = 0.9;
+  const RX = 42, RZ = 32, DOME = 5, WATER_Y = 0.6, WALK = 0.9;
   const BLOB_R = 2.4, BLOB_SQ = 0.82;
   const BASE_SPEED = 20, JUMP_V = 15, GRAVITY = 46;
   const rand = (a, b) => a + Math.random() * (b - a);
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const lerp = (a, b, t) => a + (b - a) * t;
   const dist2 = (ax, az, bx, bz) => { const dx = ax - bx, dz = az - bz; return dx * dx + dz * dz; };
-  function surfaceY(x, z) { const n = (x * x) / (RX * RX) + (z * z) / (RZ * RZ); return n >= 1 ? -2 : DOME * Math.sqrt(1 - n); }
-  function clampIsland(p) { const n = (p.x * p.x) / (RX * RX) + (p.z * p.z) / (RZ * RZ), lim = WALK * WALK; if (n > lim) { const s = Math.sqrt(lim / n); p.x *= s; p.z *= s; } }
+
+  // ---------- islands (a growing "little universe") ----------
+  const islands = []; // {cx,cz,rx,rz,dome,type,revealed,group}
+  const bridges = []; // {ax,az,dx,dz,len,half,y,revealed}
+  function landInfo(x, z) {
+    let best = null;
+    for (const is of islands) {
+      if (!is.revealed) continue;
+      const n = ((x - is.cx) ** 2) / (is.rx * is.rx) + ((z - is.cz) ** 2) / (is.rz * is.rz);
+      if (n <= WALK * WALK) { const y = is.dome * Math.sqrt(Math.max(0, 1 - n)); if (!best || y > best.y) best = { y, is }; }
+    }
+    for (const b of bridges) {
+      if (!b.revealed) continue;
+      const rx = x - b.ax, rz = z - b.az, along = rx * b.dx + rz * b.dz, perp = Math.abs(-rx * b.dz + rz * b.dx);
+      if (along >= -1.5 && along <= b.len + 1.5 && perp <= b.half) { if (!best || b.y > best.y) best = { y: b.y, bridge: b }; }
+    }
+    return best;
+  }
+  function surfaceY(x, z) { const l = landInfo(x, z); return l ? l.y : -3; }
+  const onLand = (x, z) => !!landInfo(x, z);
+  function islandY(is, x, z) { const n = ((x - is.cx) ** 2) / (is.rx * is.rx) + ((z - is.cz) ** 2) / (is.rz * is.rz); return is.dome * Math.sqrt(Math.max(0, 1 - Math.min(n, 1))); }
+  function spotOn(is, spread) { const a = rand(0, 6.28), r = Math.sqrt(rand(0, 1)) * WALK * (spread || 1); return { x: is.cx + Math.cos(a) * is.rx * r, z: is.cz + Math.sin(a) * is.rz * r }; }
 
   // ---------- audio ----------
   const Audio_ = {
@@ -322,7 +367,7 @@
   const scene = new THREE.Scene();
   const SKY = new THREE.Color(0x8fd3f4);
   scene.background = SKY.clone();
-  scene.fog = new THREE.Fog(0x9fd9f6, 130, 340);
+  scene.fog = new THREE.Fog(0x9fd9f6, 130, 470);
   const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 1200);
   camera.position.set(0, 42, 72); camera.lookAt(0, 0, 0);
   const camLook = new THREE.Vector3(0, 2, 0);
@@ -339,22 +384,23 @@
   // ============================================================ OVERWORLD
   const overworld = new THREE.Group(); scene.add(overworld);
 
-  (function island() {
-    const geo = new THREE.SphereGeometry(1, 96, 64); geo.scale(RX, DOME, RZ);
-    const pos = geo.attributes.position, colors = [];
-    const g1 = new THREE.Color(0x74c34b), g2 = new THREE.Color(0x5fb03e), sand = new THREE.Color(0xe7d59b), rock = new THREE.Color(0x8a7a63), rockD = new THREE.Color(0x5f5140);
-    for (let i = 0; i < pos.count; i++) {
-      const y = pos.getY(i); let c;
-      if (y > DOME * 0.16) c = Math.random() < 0.5 ? g1 : g2;
-      else if (y > DOME * 0.02) c = sand; else if (y > -DOME * 0.4) c = rock; else c = rockD;
-      colors.push(c.r, c.g, c.b);
-    }
+  const THEMES = {
+    grass: { top: [0x74c34b, 0x5fb03e], sand: 0xe7d59b, rock: 0x8a7a63, rockD: 0x5f5140 },
+    stone: { top: [0x9a958c, 0x847f76], sand: 0x8d8577, rock: 0x615a50, rockD: 0x453f38 },
+  };
+  function buildIslandMesh(is) {
+    const geo = new THREE.SphereGeometry(1, 72, 48); geo.scale(is.rx, is.dome, is.rz);
+    const pos = geo.attributes.position, colors = [], th = THEMES[is.type] || THEMES.grass;
+    const cTop = th.top.map(h => new THREE.Color(h)), cSand = new THREE.Color(th.sand), cRock = new THREE.Color(th.rock), cRockD = new THREE.Color(th.rockD);
+    for (let i = 0; i < pos.count; i++) { const y = pos.getY(i); let c; if (y > is.dome * 0.16) c = cTop[Math.random() < 0.5 ? 0 : 1]; else if (y > is.dome * 0.02) c = cSand; else if (y > -is.dome * 0.4) c = cRock; else c = cRockD; colors.push(c.r, c.g, c.b); }
     geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3)); geo.computeVertexNormals();
     const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true }));
-    m.receiveShadow = true; m.castShadow = true; overworld.add(m);
-  })();
+    m.position.set(is.cx, 0, is.cz); m.receiveShadow = true; m.castShadow = true; is.group.add(m);
+  }
+  const baseIsland = { cx: 0, cz: 0, rx: RX, rz: RZ, dome: DOME, type: "grass", revealed: true, group: overworld };
+  islands.push(baseIsland); buildIslandMesh(baseIsland);
 
-  const waterGeo = new THREE.PlaneGeometry(760, 760, 44, 44); waterGeo.rotateX(-Math.PI / 2);
+  const waterGeo = new THREE.PlaneGeometry(1500, 1500, 48, 48); waterGeo.rotateX(-Math.PI / 2);
   const water = new THREE.Mesh(waterGeo, new THREE.MeshStandardMaterial({ color: 0x3fa9e0, transparent: true, opacity: 0.78, roughness: 0.25, metalness: 0.1 }));
   water.position.y = WATER_Y; overworld.add(water);
   const waterBase = waterGeo.attributes.position.array.slice();
@@ -371,7 +417,7 @@
 
   // ---- big walk-in mine (solid) + blob miner ----
   const solids = []; // {x,z,r,off} obstacles the blob bumps into
-  const MINE = { x: RX * 0.58, z: -RZ * 0.42 }; MINE.y = surfaceY(MINE.x, MINE.z);
+  const MINE = { x: RX * 0.44, z: -RZ * 0.42 }; MINE.y = surfaceY(MINE.x, MINE.z);
   const miner = new THREE.Group(); let minerPivot = null;
   const minerPos = { x: 0, z: 0 };
   (function buildMine() {
@@ -379,9 +425,9 @@
     const rockD = new THREE.MeshStandardMaterial({ color: 0x574f45, roughness: 1, flatShading: true });
     const wood = new THREE.MeshStandardMaterial({ color: 0x8a5a2b, roughness: 0.9 });
     // doorway faces the island centre
-    const doorAng = Math.atan2(10 - MINE.z, 0 - MINE.x);
+    const doorAng = Math.atan2(8 - MINE.z, 0 - MINE.x);
     const dxp = Math.cos(doorAng), dzp = Math.sin(doorAng), perpx = -dzp, perpz = dxp;
-    const R = 12, N = 16;
+    const R = 9, N = 14;
     for (let i = 0; i < N; i++) {
       const th = (i / N) * 6.283;
       let dd = th - doorAng; while (dd > Math.PI) dd -= 6.283; while (dd < -Math.PI) dd += 6.283;
@@ -475,11 +521,24 @@
     overworld.add(g);
   })();
 
+  // ---- expand totem (spend resources to grow your world) ----
+  const TOTEM = { x: -RX * 0.28, z: RZ * 0.48 }; TOTEM.y = surfaceY(TOTEM.x, TOTEM.z); TOTEM.r = 7;
+  let totemCrystal = null;
+  (function buildTotem() {
+    const g = new THREE.Group(); g.position.set(TOTEM.x, TOTEM.y, TOTEM.z);
+    const stone = new THREE.MeshStandardMaterial({ color: 0x6d6a86, roughness: 0.9, flatShading: true });
+    for (let i = 0; i < 3; i++) { const seg = new THREE.Mesh(new THREE.BoxGeometry(2.6 - i * 0.5, 1.6, 2.6 - i * 0.5), stone); seg.position.y = 0.8 + i * 1.5; seg.rotation.y = i * 0.4; seg.castShadow = true; g.add(seg); }
+    totemCrystal = new THREE.Mesh(new THREE.OctahedronGeometry(1.3, 0), new THREE.MeshStandardMaterial({ color: 0x8affd0, emissive: 0x2fe0a0, emissiveIntensity: 0.6, roughness: 0.2 }));
+    totemCrystal.position.y = 6.4; g.add(totemCrystal);
+    const pl = new THREE.PointLight(0x6fffcf, 1.1, 34); pl.position.set(0, 6.4, 0); g.add(pl);
+    overworld.add(g);
+  })();
+
   // ---- trees (bushy / pine / palm) + solid obstacles ----
   const trees = [];
   function farFromStuff(x, z, pad) {
     return dist2(x, z, MINE.x, MINE.z) > pad && dist2(x, z, SHOP.x, SHOP.z) > pad &&
-      dist2(x, z, PORTAL.x, PORTAL.z) > pad && dist2(x, z, 0, 12) > 70;
+      dist2(x, z, PORTAL.x, PORTAL.z) > pad && dist2(x, z, TOTEM.x, TOTEM.z) > pad && dist2(x, z, 0, 10) > 55;
   }
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8a5a34, roughness: 0.9, flatShading: true });
   const trunkDark = new THREE.MeshStandardMaterial({ color: 0x6f4522, roughness: 0.9, flatShading: true });
@@ -512,34 +571,44 @@
     }
     return { g, h };
   }
+  const treeTypes = ["bushy", "pine", "palm"];
+  function addTree(is, x, z, type) {
+    const tt = makeTree(type || treeTypes[Math.floor(rand(0, 3))]);
+    tt.g.position.set(x, islandY(is, x, z), z); tt.g.rotation.y = rand(0, 6.28); is.group.add(tt.g);
+    const solid = { x, z, r: 1.4, off: !is.revealed }; solids.push(solid);
+    trees.push({ x, z, r: 3.2, h: tt.h, type, group: tt.g, solid, chopped: false, regrow: 0, island: is });
+  }
   (function buildTrees() {
-    const types = ["bushy", "pine", "palm", "bushy", "pine"];
     let placed = 0, tries = 0;
-    while (placed < 9 && tries < 280) {
+    while (placed < 6 && tries < 300) {
       tries++;
-      const a = rand(0, 6.28), r = Math.sqrt(rand(0.05, 1)) * WALK * 0.92;
-      const x = Math.cos(a) * RX * r, z = Math.sin(a) * RZ * r;
-      if (!farFromStuff(x, z, 200)) continue;
+      const p = spotOn(baseIsland, 0.92);
+      if (!farFromStuff(p.x, p.z, 120)) continue;
       let tooClose = false;
-      for (const t of trees) if (dist2(x, z, t.x, t.z) < 250) { tooClose = true; break; }
+      for (const t of trees) if (dist2(p.x, p.z, t.x, t.z) < 150) { tooClose = true; break; }
       if (tooClose) continue;
-      const type = types[Math.floor(rand(0, types.length))];
-      const tt = makeTree(type);
-      tt.g.position.set(x, surfaceY(x, z), z); tt.g.rotation.y = rand(0, 6.28); overworld.add(tt.g);
-      const solid = { x, z, r: 1.4, off: false }; solids.push(solid);
-      trees.push({ x, z, r: 3.2, h: tt.h, type, group: tt.g, solid, chopped: false, regrow: 0 }); placed++;
+      addTree(baseIsland, p.x, p.z); placed++;
     }
   })();
 
-  // ---- ground detail: dirt patches, rocks, pebbles (rocks are solid) ----
-  (function groundDetail() {
-    const dirtMats = [0x9c7a4d, 0x86663c, 0xab8757].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 1 }));
-    const rockMats = [0x8f8a82, 0x736e66, 0xa39d92].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 1, flatShading: true }));
-    const spot = () => { const a = rand(0, 6.28), r = Math.sqrt(rand(0, 1)) * WALK; return { x: Math.cos(a) * RX * r, z: Math.sin(a) * RZ * r }; };
-    for (let i = 0; i < 18; i++) { const s = spot(); const patch = new THREE.Mesh(new THREE.CircleGeometry(rand(1.6, 3.8), 10), dirtMats[i % 3]); patch.rotation.set(-Math.PI / 2, 0, rand(0, 6.28)); patch.position.set(s.x, surfaceY(s.x, s.z) + 0.06, s.z); patch.receiveShadow = true; overworld.add(patch); }
-    for (let i = 0; i < 16; i++) { const s = spot(), sz = rand(0.7, 1.9); const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMats[i % 3]); rock.position.set(s.x, surfaceY(s.x, s.z) + sz * 0.35, s.z); rock.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); rock.castShadow = true; rock.receiveShadow = true; overworld.add(rock); if (farFromStuff(s.x, s.z, 60)) solids.push({ x: s.x, z: s.z, r: sz * 0.85 }); }
-    for (let i = 0; i < 34; i++) { const s = spot(), sz = rand(0.18, 0.44); const peb = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMats[i % 3]); peb.position.set(s.x, surfaceY(s.x, s.z) + sz * 0.5, s.z); peb.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); overworld.add(peb); }
-  })();
+  // ---- ground detail + mineable rocks (stone) ----
+  const dirtMats = [0x9c7a4d, 0x86663c, 0xab8757].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 1 }));
+  const rockMats = [0x8f8a82, 0x736e66, 0xa39d92].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 1, flatShading: true }));
+  const rocks = [];
+  function addRock(is, x, z, sz) {
+    const g = new THREE.Group();
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMats[Math.floor(rand(0, 3))]);
+    rock.position.y = sz * 0.35; rock.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); rock.castShadow = true; rock.receiveShadow = true; g.add(rock);
+    g.position.set(x, islandY(is, x, z), z); is.group.add(g);
+    const solid = { x, z, r: sz * 0.85, off: !is.revealed }; solids.push(solid);
+    rocks.push({ x, z, group: g, solid, chopped: false, regrow: 0, island: is, sz });
+  }
+  function decorGround(is, nDirt, nRock, nPeb) {
+    for (let i = 0; i < nDirt; i++) { const s = spotOn(is); const patch = new THREE.Mesh(new THREE.CircleGeometry(rand(1.6, 3.4), 10), dirtMats[i % 3]); patch.rotation.set(-Math.PI / 2, 0, rand(0, 6.28)); patch.position.set(s.x, islandY(is, s.x, s.z) + 0.06, s.z); patch.receiveShadow = true; is.group.add(patch); }
+    for (let i = 0; i < nRock; i++) { const s = spotOn(is, 0.88); if (is === baseIsland && !farFromStuff(s.x, s.z, 70)) continue; addRock(is, s.x, s.z, rand(0.9, 1.9)); }
+    for (let i = 0; i < nPeb; i++) { const s = spotOn(is), sz = rand(0.18, 0.44); const peb = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMats[i % 3]); peb.position.set(s.x, islandY(is, s.x, s.z) + sz * 0.5, s.z); peb.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); is.group.add(peb); }
+  }
+  decorGround(baseIsland, 14, 7, 26);
 
   // ---- apples: fall from trees, bounce, then can be picked up ----
   const apples = [];
@@ -549,10 +618,10 @@
   const leafMat = new THREE.MeshStandardMaterial({ color: 0x4faa3a, roughness: 0.7 });
   function spawnApple() {
     if (apples.length >= MAX_APPLES) return;
-    const avail = trees.filter(t => !t.chopped); if (!avail.length) return;
+    const avail = trees.filter(t => !t.chopped && t.island.revealed); if (!avail.length) return;
     const t = avail[Math.floor(rand(0, avail.length))];
     const off = rand(0, t.r * 0.7), oa = rand(0, 6.28);
-    const p = { x: t.x + Math.cos(oa) * off, z: t.z + Math.sin(oa) * off }; clampIsland(p);
+    const p = { x: t.x + Math.cos(oa) * off, z: t.z + Math.sin(oa) * off };
     const g = new THREE.Group();
     const body = new THREE.Mesh(appleGeo, appleMat); body.castShadow = true; g.add(body);
     const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.25, 8, 6), leafMat); leaf.scale.set(1, 0.4, 0.6); leaf.position.set(0.2, 0.7, 0); g.add(leaf);
@@ -562,6 +631,154 @@
     overworld.add(g); apples.push(g);
   }
   for (let i = 0; i < MAX_APPLES; i++) spawnApple();
+
+  // ============================================================ RESOURCE PICKUPS (wood / stone)
+  const pickups = [];
+  const woodGeo = new THREE.CylinderGeometry(0.32, 0.38, 1.2, 7); woodGeo.rotateZ(Math.PI / 2);
+  const woodMatP = new THREE.MeshStandardMaterial({ color: 0x9c6a37, roughness: 0.9 });
+  const stoneGeoP = new THREE.DodecahedronGeometry(0.55, 0);
+  const stoneMatP = new THREE.MeshStandardMaterial({ color: 0x9a958c, roughness: 0.95, flatShading: true });
+  function dropPickup(kind, x, z, gy) {
+    const mesh = kind === "wood" ? new THREE.Mesh(woodGeo, woodMatP) : new THREE.Mesh(stoneGeoP, stoneMatP);
+    mesh.castShadow = true; mesh.position.set(x, gy + 2, z); overworld.add(mesh);
+    pickups.push({ mesh, x, z, y: gy + 2, gy: gy + 0.6, vy: rand(5, 9), vx: rand(-3, 3), vz: rand(-3, 3), kind, settled: false, spin: rand(0, 6.28) });
+    if (pickups.length > 120) { const old = pickups.shift(); overworld.remove(old.mesh); }
+  }
+  function updatePickups(dt, t) {
+    for (let i = pickups.length - 1; i >= 0; i--) {
+      const p = pickups[i];
+      if (!p.settled) {
+        p.vy -= GRAVITY * dt; p.x += p.vx * dt; p.z += p.vz * dt; p.y += p.vy * dt;
+        const g = (onLand(p.x, p.z) ? surfaceY(p.x, p.z) : p.gy - 0.6) + 0.6;
+        if (p.y <= g) { p.y = g; p.gy = g; if (p.vy < -2) { p.vy = -p.vy * 0.4; p.vx *= 0.5; p.vz *= 0.5; } else { p.vy = 0; p.settled = true; } }
+        p.mesh.position.set(p.x, p.y, p.z); p.mesh.rotation.x += dt * 6;
+      } else {
+        p.mesh.position.y = p.gy + Math.sin(t * 3 + p.spin) * 0.15; p.mesh.rotation.y += dt * 1.5;
+      }
+      if (dist2(P.x, P.z, p.x, p.z) < (BLOB_R + 1.5) ** 2) {
+        if (p.kind === "wood") P.wood++; else P.stone++;
+        Audio_.eat(); overworld.remove(p.mesh); pickups.splice(i, 1); refreshHUD();
+      }
+    }
+  }
+
+  // ============================================================ OVERWORLD MONSTERS
+  const monsters = [];
+  function spawnMonster(is, x, z) {
+    const hp = 22 + Math.max(0, islands.indexOf(is)) * 7;
+    const g = new THREE.Group(), hue = rand(0, 1), scale = clamp(hp / 24, 0.85, 1.7);
+    const mesh = new THREE.Mesh(enemyGeo, new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(hue, 0.55, 0.5), roughness: 0.5 }));
+    mesh.scale.set(BLOB_R * scale, BLOB_R * scale * 0.82, BLOB_R * scale); mesh.castShadow = true; g.add(mesh);
+    const eMat = new THREE.MeshStandardMaterial({ color: 0x120000 });
+    for (const sx of [-0.8, 0.8]) { const e = new THREE.Mesh(new THREE.SphereGeometry(0.32 * scale, 10, 8), eMat); e.position.set(sx * scale, 0.5 * scale, BLOB_R * scale * 0.8); g.add(e); }
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(2.2 * scale, 0.22, 0.2), eMat); brow.position.set(0, 1.1 * scale, BLOB_R * scale * 0.7); g.add(brow);
+    g.position.set(x, islandY(is, x, z), z); overworld.add(g);
+    monsters.push({ g, mesh, x, z, vx: 0, vz: 0, hp, maxHp: hp, r: BLOB_R * scale, hue, island: is, hurtCd: 0, flash: 0, wanderAng: rand(0, 6.28), retarget: 0, dead: false });
+  }
+  function updateMonsters(dt, t) {
+    for (let i = monsters.length - 1; i >= 0; i--) {
+      const m = monsters[i]; if (m.dead) continue;
+      const toP = Math.hypot(P.x - m.x, P.z - m.z);
+      let tx, tz;
+      if (toP < 28) { tx = P.x; tz = P.z; }
+      else { m.retarget -= dt; if (m.retarget <= 0) { m.wanderAng += rand(-1, 1); m.retarget = rand(1.5, 3.5); } tx = m.island.cx + Math.cos(m.wanderAng) * m.island.rx * 0.5; tz = m.island.cz + Math.sin(m.wanderAng) * m.island.rz * 0.5; }
+      const dx = tx - m.x, dz = tz - m.z, d = Math.hypot(dx, dz) || 1;
+      m.vx = lerp(m.vx, (dx / d) * 7, clamp(dt * 3, 0, 1)); m.vz = lerp(m.vz, (dz / d) * 7, clamp(dt * 3, 0, 1));
+      const nx = m.x + m.vx * dt, nz = m.z + m.vz * dt;
+      if (onLand(nx, nz)) { m.x = nx; m.z = nz; }
+      m.g.position.set(m.x, surfaceY(m.x, m.z) + Math.abs(Math.sin(t * 6 + m.x)) * 0.3, m.z);
+      m.g.rotation.y = Math.atan2(dx, dz);
+      if (m.flash > 0) { m.flash -= dt; m.mesh.material.emissive = new THREE.Color(0xffffff); m.mesh.material.emissiveIntensity = m.flash * 3; } else m.mesh.material.emissiveIntensity = 0;
+      if (m.hurtCd > 0) m.hurtCd -= dt;
+      if (toP < m.r + BLOB_R && m.hurtCd <= 0) {
+        m.hurtCd = 0.9; P.hp -= 6; P.flash = 0.4; Audio_.hurt();
+        P.vx -= (P.x - m.x) / (toP || 1) * 6; P.vz -= (P.z - m.z) / (toP || 1) * 6; refreshHUD();
+        if (P.hp <= 0) { overworldFaint(); return; }
+      }
+    }
+  }
+  function hurtMonster(m, dmg) {
+    m.hp -= dmg; m.flash = 0.12;
+    m.vx += (m.x - P.x) * 0.4; m.vz += (m.z - P.z) * 0.4;
+    hitSpark(m.x, surfaceY(m.x, m.z) + 3, m.z, 0xffffff);
+    if (m.hp <= 0) {
+      m.dead = true; overworld.remove(m.g);
+      const reward = 4 + Math.max(0, islands.indexOf(m.island)) * 2;
+      P.gold += reward; store.set("blob_gold", String(P.gold));
+      const gy = surfaceY(m.x, m.z); popCoin(m.x, gy, m.z, 3);
+      if (Math.random() < 0.5) dropPickup(Math.random() < 0.5 ? "wood" : "stone", m.x, m.z, gy);
+      const idx = monsters.indexOf(m); if (idx >= 0) monsters.splice(idx, 1);
+      refreshHUD();
+    }
+  }
+  function overworldFaint() { P.hp = P.maxHp; P.x = 0; P.z = 10; P.vx = P.vz = 0; banner("Ouch! Back to the start 🌴", 1600); Audio_.hurt(); refreshHUD(); }
+
+  // ============================================================ TREASURE CHESTS
+  const chests = [];
+  function addChest(is, x, z) {
+    const g = new THREE.Group(); g.position.set(x, islandY(is, x, z), z);
+    const wood = new THREE.MeshStandardMaterial({ color: 0x8a5a2b, roughness: 0.8 });
+    const gmat = new THREE.MeshStandardMaterial({ color: 0xf5c04a, metalness: 0.5, roughness: 0.3, emissive: 0x6a4a00, emissiveIntensity: 0.2 });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.5, 2), wood); base.position.y = 0.75; base.castShadow = true; g.add(base);
+    for (const bx of [-1, 0, 1]) { const band = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.6, 2.1), gmat); band.position.set(bx, 0.75, 0); g.add(band); }
+    const lid = new THREE.Group(); lid.position.set(0, 1.5, -1);
+    const lidMesh = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.7, 2), wood); lidMesh.position.set(0, 0.25, 1); lidMesh.castShadow = true; lid.add(lidMesh);
+    const lock = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.6, 0.3), gmat); lock.position.set(0, 1.55, 1); g.add(lock);
+    g.add(lid); is.group.add(g);
+    const c = { g, lid, x, z, island: is, opened: false, r: 5.5 };
+    chests.push(c); return c;
+  }
+  function openChest(c) {
+    if (c.opened) return; c.opened = true; c.lid.rotation.x = -1.7;
+    const gg = 20 + Math.floor(rand(10, 45)), gy = surfaceY(c.x, c.z);
+    P.gold += gg; store.set("blob_gold", String(P.gold));
+    for (let k = 0; k < 4; k++) dropPickup(Math.random() < 0.5 ? "wood" : "stone", c.x + rand(-1.5, 1.5), c.z + rand(-1.5, 1.5), gy);
+    popCoin(c.x, gy, c.z, 6); banner("💎 Treasure! +" + gg + " gold + loot", 1900); Audio_.win(); refreshHUD();
+  }
+
+  // ============================================================ EXPANSION ISLANDS (grow your universe)
+  function bridgeBetween(a, b) {
+    const ddx = b.cx - a.cx, ddz = b.cz - a.cz, l0 = Math.hypot(ddx, ddz), ux = ddx / l0, uz = ddz / l0;
+    const ax = a.cx + ux * a.rx * 0.85, az = a.cz + uz * a.rz * 0.85;
+    const bx = b.cx - ux * b.rx * 0.85, bz = b.cz - uz * b.rz * 0.85;
+    const len = Math.hypot(bx - ax, bz - az), half = 3.2, y = 1.4;
+    const bridge = { ax, az, dx: (bx - ax) / len, dz: (bz - az) / len, len, half, y, revealed: false };
+    bridges.push(bridge);
+    const g = new THREE.Group(); g.visible = false;
+    const plank = new THREE.Mesh(new THREE.BoxGeometry(len + 3, 0.5, half * 2), new THREE.MeshStandardMaterial({ color: 0x9c6a37, roughness: 0.9 }));
+    plank.position.set((ax + bx) / 2, y - 0.25, (az + bz) / 2); plank.rotation.y = -Math.atan2(bridge.dz, bridge.dx); plank.receiveShadow = true; g.add(plank);
+    for (let s = 0; s <= len; s += 3) { for (const side of [-1, 1]) { const post = new THREE.Mesh(new THREE.BoxGeometry(0.4, 2, 0.4), new THREE.MeshStandardMaterial({ color: 0x7a5228 })); post.position.set(ax + bridge.dx * s - bridge.dz * half * side, y, az + bridge.dz * s + bridge.dx * half * side); g.add(post); } }
+    overworld.add(g); bridge.mesh = g;
+    return bridge;
+  }
+  const expansions = [];
+  (function buildExpansions() {
+    let prev = baseIsland, ang = 0.5;
+    for (let k = 0; k < 5; k++) {
+      ang += 1.55 + rand(-0.2, 0.2);
+      const dir = { x: Math.cos(ang), z: Math.sin(ang) };
+      const rx = 22, rz = 18, dome = 3.5, gap = 14;
+      const cx = prev.cx + dir.x * (Math.max(prev.rx, prev.rz) + gap + rx);
+      const cz = prev.cz + dir.z * (Math.max(prev.rx, prev.rz) + gap + rx);
+      const group = new THREE.Group(); group.visible = false; overworld.add(group);
+      const is = { cx, cz, rx, rz, dome, type: "stone", revealed: false, group, cost: { wood: 6 + k * 4, stone: 5 + k * 4, gold: 20 + k * 22 }, monsterSpawns: [], monstersSpawned: false, chest: null, bridge: null };
+      islands.push(is); expansions.push(is);
+      buildIslandMesh(is); decorGround(is, 6, 5, 14);
+      for (let i = 0; i < 2; i++) { const p = spotOn(is, 0.72); addTree(is, p.x, p.z); }
+      for (let i = 0; i < 3; i++) is.monsterSpawns.push(spotOn(is, 0.65));
+      const cp = spotOn(is, 0.35); is.chest = addChest(is, cp.x, cp.z);
+      is.bridge = bridgeBetween(prev, is);
+      prev = is;
+    }
+  })();
+  function nextExpansion() { return expansions.find(is => !is.revealed); }
+  function revealIsland(is) {
+    is.revealed = true; is.group.visible = true;
+    if (is.bridge) { is.bridge.revealed = true; is.bridge.mesh.visible = true; }
+    for (const r of rocks) if (r.island === is) r.solid.off = r.chopped;
+    for (const tr of trees) if (tr.island === is) tr.solid.off = tr.chopped;
+    if (!is.monstersSpawned) { is.monstersSpawned = true; for (const p of is.monsterSpawns) spawnMonster(is, p.x, p.z); }
+  }
 
   // ============================================================ DUNGEON
   const dungeon = new THREE.Group(); dungeon.visible = false; scene.add(dungeon);
@@ -597,6 +814,7 @@
   const P = {
     x: 0, z: 10, jy: 0, jvy: 0, grounded: true, heading: Math.PI, vx: 0, vz: 0, moving: 0,
     hp: 100, maxHp: 100, gold: parseInt(store.get("blob_gold", "0"), 10) || 0,
+    wood: parseInt(store.get("blob_wood", "0"), 10) || 0, stone: parseInt(store.get("blob_stone", "0"), 10) || 0,
     buffs: { speed: 0, strength: 0, regen: 0, poison: 0 },
     attackCd: 0, swing: 0, swingType: 0, hurtCd: 0, flash: 0,
   };
@@ -670,12 +888,14 @@
   // ---------- DOM ----------
   const $ = (id) => document.getElementById(id);
   const el = {
-    hud: $("hud"), menu: $("menu"), pause: $("pause"), inv: $("inv"), shop: $("shop"),
-    goldCount: $("goldCount"), hpBar: $("hpBar"), hpText: $("hpText"), buffs: $("buffs"),
+    hud: $("hud"), menu: $("menu"), pause: $("pause"), inv: $("inv"), shop: $("shop"), expand: $("expand"),
+    goldCount: $("goldCount"), woodCount: $("woodCount"), stoneCount: $("stoneCount"),
+    hpBar: $("hpBar"), hpText: $("hpText"), buffs: $("buffs"),
     prompt: $("prompt"), toast: $("toast"), banner: $("banner"),
     foodSlot: $("foodSlot"), weaponSlot: $("weaponSlot"), potBar: $("potBar"),
     invGrid: $("invGrid"), invFood: $("invFood"), invWeapon: $("invWeapon"),
     shopList: $("shopList"), shopGoldCount: $("shopGoldCount"),
+    expandBody: $("expandBody"), expandClose: $("expandClose"),
     playBtn: $("playBtn"), soundBtn: $("soundBtn"), soundBtn2: $("soundBtn2"),
     pauseBtn: $("pauseBtn"), resumeBtn: $("resumeBtn"), quitBtn: $("quitBtn"),
     invBtn: $("invBtn"), invClose: $("invClose"), shopClose: $("shopClose"),
@@ -700,6 +920,9 @@
   }
   function refreshHUD() {
     el.goldCount.textContent = P.gold;
+    if (el.woodCount) el.woodCount.textContent = P.wood;
+    if (el.stoneCount) el.stoneCount.textContent = P.stone;
+    store.set("blob_wood", String(P.wood)); store.set("blob_stone", String(P.stone));
     const pct = clamp(P.hp / P.maxHp, 0, 1) * 100;
     el.hpBar.style.width = pct + "%";
     el.hpText.textContent = Math.max(0, Math.round(P.hp)) + " / " + P.maxHp;
@@ -787,6 +1010,28 @@
   let shopCat = "sword";
   function openShop() { G.paused = true; el.shop.classList.remove("hidden"); refreshShop(); }
   function closeShop() { el.shop.classList.add("hidden"); G.paused = false; G.last = performance.now(); }
+
+  // expand-your-world panel
+  function openExpand() { G.paused = true; el.expand.classList.remove("hidden"); refreshExpand(); }
+  function closeExpand() { el.expand.classList.add("hidden"); G.paused = false; G.last = performance.now(); }
+  function refreshExpand() {
+    const next = nextExpansion();
+    if (!next) { el.expandBody.innerHTML = `<p class="hintline" style="text-align:center;font-size:16px">🌍 Your universe is complete!<br>All islands unlocked.</p>`; return; }
+    const c = next.cost, ok = P.wood >= c.wood && P.stone >= c.stone && P.gold >= c.gold;
+    const num = expansions.indexOf(next) + 1;
+    const line = (have, need, emoji, lbl) => `<div class="cost ${have >= need ? "ok" : "no"}"><span class="ce">${emoji}</span><b>${have}</b> / ${need} <span class="cl">${lbl}</span></div>`;
+    el.expandBody.innerHTML =
+      `<p class="hintline" style="text-align:center">Build stone island <b>#${num}</b> and grow your world. New islands have monsters to fight and treasure to find!</p>
+       <div class="costs">${line(P.wood, c.wood, "🪵", "wood")}${line(P.stone, c.stone, "🪨", "stone")}${line(P.gold, c.gold, "🪙", "gold")}</div>
+       <button class="play" id="buildBtn" ${ok ? "" : "disabled"} style="margin-top:6px">${ok ? "BUILD ISLAND" : "Not enough resources"}</button>`;
+    const b = $("buildBtn");
+    if (b && ok) b.addEventListener("click", () => {
+      P.wood -= c.wood; P.stone -= c.stone; P.gold -= c.gold; store.set("blob_gold", String(P.gold));
+      revealIsland(next); Audio_.win(); refreshHUD();
+      banner("🌱 New island unlocked!", 1900);
+      closeExpand();
+    });
+  }
   function upgradeCost(base, level) { return Math.round(base * Math.pow(1.7, level - 1)); }
   function refreshShop() {
     el.shopGoldCount.textContent = P.gold;
@@ -871,7 +1116,7 @@
   }
   function exitDungeon() {
     G.mode = "overworld"; dungeon.visible = false; overworld.visible = true;
-    scene.background = SKY.clone(); scene.fog = new THREE.Fog(0x9fd9f6, 130, 340);
+    scene.background = SKY.clone(); scene.fog = new THREE.Fog(0x9fd9f6, 130, 470);
     hemi.intensity = 0.85; sun.intensity = 1.05; ambient.intensity = 0.24;
     for (const e of enemies) dungeon.remove(e.g); enemies.length = 0;
     P.x = PORTAL.x; P.z = PORTAL.z - 10; P.jy = 0; P.grounded = true;
@@ -891,21 +1136,37 @@
   }
 
   function chopTree(t) {
-    t.chopped = true; t.group.visible = false; t.solid.off = true; t.regrow = 15 + Math.random() * 8;
-    hitSpark(t.x, surfaceY(t.x, t.z) + 3, t.z, 0x4faa3a); hitSpark(t.x, surfaceY(t.x, t.z) + 1.5, t.z, 0x8a5a34);
-    Audio_.chop(); P.gold += 2; store.set("blob_gold", String(P.gold)); refreshHUD(); toast("Timber! Chopped a tree (+2 gold)");
+    t.chopped = true; t.group.visible = false; t.solid.off = true; t.regrow = 16 + Math.random() * 8;
+    const gy = surfaceY(t.x, t.z); hitSpark(t.x, gy + 3, t.z, 0x4faa3a); hitSpark(t.x, gy + 1.5, t.z, 0x8a5a34);
+    const n = 2 + (Math.random() < 0.5 ? 1 : 0); for (let k = 0; k < n; k++) dropPickup("wood", t.x + rand(-1, 1), t.z + rand(-1, 1), gy);
+    Audio_.chop(); toast("Timber! Chopped a tree — got wood");
   }
-  function chopNearbyTree() {
+  function breakRock(r) {
+    r.chopped = true; r.group.visible = false; r.solid.off = true; r.regrow = 18 + Math.random() * 10;
+    const gy = surfaceY(r.x, r.z); hitSpark(r.x, gy + 1.6, r.z, 0xcfc8bd); hitSpark(r.x, gy + 0.8, r.z, 0x8f8a82);
+    const n = 2 + (Math.random() < 0.5 ? 1 : 0); for (let k = 0; k < n; k++) dropPickup("stone", r.x + rand(-1, 1), r.z + rand(-1, 1), gy);
+    Audio_.chop(); toast("Cracked a rock — got stone");
+  }
+  function chopNearby() {
     const reach = 7.5, fx = Math.sin(P.heading), fz = Math.cos(P.heading);
-    let best = null, bestD = Infinity;
-    for (const t of trees) { if (t.chopped) continue; const dx = t.x - P.x, dz = t.z - P.z, d = Math.hypot(dx, dz); if (d > reach + 1.6) continue; const dot = (dx / (d || 1)) * fx + (dz / (d || 1)) * fz; if (dot < -0.15) continue; if (d < bestD) { bestD = d; best = t; } }
-    if (best) chopTree(best); else toast("Face a tree to chop it");
+    let best = null, bestD = Infinity, bestRock = false;
+    const scan = (arr, isRock) => { for (const o of arr) { if (o.chopped || !o.island.revealed) continue; const dx = o.x - P.x, dz = o.z - P.z, d = Math.hypot(dx, dz); if (d > reach + 1.7) continue; const dot = (dx / (d || 1)) * fx + (dz / (d || 1)) * fz; if (dot < -0.15) continue; if (d < bestD) { bestD = d; best = o; bestRock = isRock; } } };
+    scan(trees, false); scan(rocks, true);
+    if (best) { bestRock ? breakRock(best) : chopTree(best); } else toast("Face a tree or rock to break it");
   }
   function doAttack(type) {
     if (P.attackCd > 0) return;
     P.attackCd = type === "spin" ? 0.7 : 0.42; P.swing = 1; P.swingType = type === "spin" ? 1 : 0;
     type === "spin" ? Audio_.spin() : Audio_.slash();
-    if (G.mode !== "dungeon") { if (inv.weapon === "axe") chopNearbyTree(); return; } // damage only in the dungeon
+    if (G.mode !== "dungeon") {
+      // overworld: hit monsters, and chop trees/rocks with the axe
+      let dmgO = swordDamage(inv.weapon); if (P.buffs.strength > 0) dmgO *= 1.7;
+      const reachO = 6.5, fxO = Math.sin(P.heading), fzO = Math.cos(P.heading); let hitM = false;
+      for (const m of monsters) { if (m.dead) continue; const dx = m.x - P.x, dz = m.z - P.z, d = Math.hypot(dx, dz); if (d > reachO + m.r) continue; let ok = type === "spin"; if (!ok) { const dot = (dx / (d || 1)) * fxO + (dz / (d || 1)) * fzO; ok = dot > 0.25; } if (ok) { hurtMonster(m, dmgO); hitM = true; } }
+      if (hitM) Audio_.hit();
+      if (!hitM && inv.weapon === "axe") chopNearby();
+      return;
+    }
     let dmg = swordDamage(inv.weapon);
     if (P.buffs.strength > 0) dmg *= 1.7;
     const reach = 6.5, fx = Math.sin(P.heading), fz = Math.cos(P.heading);
@@ -945,8 +1206,8 @@
     if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k) || e.code === "Space") e.preventDefault();
     if (e.repeat) { keys[k] = true; return; }
     if (G.mode === "menu") return;
-    if (k === "e") { if (!el.shop.classList.contains("hidden")) return; el.inv.classList.contains("hidden") ? openInv() : closeInv(); }
-    else if (k === "escape" || k === "p") { if (!el.inv.classList.contains("hidden")) closeInv(); else if (!el.shop.classList.contains("hidden")) closeShop(); else togglePause(); }
+    if (k === "e") { if (!el.shop.classList.contains("hidden") || !el.expand.classList.contains("hidden")) return; el.inv.classList.contains("hidden") ? openInv() : closeInv(); }
+    else if (k === "escape" || k === "p") { if (!el.inv.classList.contains("hidden")) closeInv(); else if (!el.shop.classList.contains("hidden")) closeShop(); else if (!el.expand.classList.contains("hidden")) closeExpand(); else togglePause(); }
     else if (G.paused) { /* ignore gameplay keys while a panel is open */ }
     else if (k === " " || e.code === "Space") tryJump();
     else if (k === "g") doAttack("slash");
@@ -973,10 +1234,13 @@
   }
   function tryJump() { if (P.grounded) { P.jvy = JUMP_V; P.grounded = false; Audio_.jump(); } }
 
+  function nearChest() { for (const c of chests) { if (c.opened || !c.island.revealed) continue; if (dist2(P.x, P.z, c.x, c.z) < c.r * c.r) return c; } return null; }
   function nearestInteract() {
     if (G.mode === "dungeon") { if (dist2(P.x, P.z, DUN.exit.x, DUN.exit.z) < 36) return "exit"; return null; }
     if (dist2(P.x, P.z, SHOP.x, SHOP.z) < SHOP.r * SHOP.r) return "shop";
     if (dist2(P.x, P.z, PORTAL.x, PORTAL.z) < PORTAL.r * PORTAL.r) return "dungeon";
+    if (dist2(P.x, P.z, TOTEM.x, TOTEM.z) < TOTEM.r * TOTEM.r) return "totem";
+    if (nearChest()) return "chest";
     return null;
   }
   function interact() {
@@ -984,6 +1248,8 @@
     if (t === "shop") openShop();
     else if (t === "dungeon") startDungeon();
     else if (t === "exit") exitDungeon();
+    else if (t === "totem") openExpand();
+    else if (t === "chest") { const c = nearChest(); if (c) openChest(c); }
   }
 
   // joystick + mobile buttons
@@ -1015,6 +1281,7 @@
     if (portalSwirl) portalSwirl.material.opacity = 0.72 + Math.sin(t * 3) * 0.14;
     if (portalRing) portalRing.rotation.z -= dt * 1.3;
     if (dunExitSwirl) dunExitSwirl.rotation.z -= dt * 1.4;
+    if (totemCrystal) { totemCrystal.rotation.y += dt * 1.5; totemCrystal.position.y = 6.4 + Math.sin(t * 2) * 0.2; }
 
     if (G.mode === "menu") { menuCam(now); return; }
     if (G.paused) { followCam(dt); return; }
@@ -1025,7 +1292,12 @@
 
     // ---- apples respawn ----
     if (overworld.visible) { G.appleTick -= dt; if (G.appleTick <= 0 && apples.length < MAX_APPLES) { G.appleTick = 16; spawnApple(); } }
-    if (overworld.visible) for (const tr of trees) if (tr.chopped) { tr.regrow -= dt; if (tr.regrow <= 0) { tr.chopped = false; tr.group.visible = true; tr.solid.off = false; hitSpark(tr.x, surfaceY(tr.x, tr.z) + 2, tr.z, 0x62b84a); } }
+    if (overworld.visible) {
+      const regrow = (o, col) => { if (!o.chopped) return; o.regrow -= dt; if (o.regrow <= 0) { o.chopped = false; o.group.visible = true; if (o.island.revealed) o.solid.off = false; hitSpark(o.x, surfaceY(o.x, o.z) + 2, o.z, col); } };
+      for (const tr of trees) regrow(tr, 0x62b84a);
+      for (const r of rocks) regrow(r, 0xbdb7ad);
+      updatePickups(dt, t); updateMonsters(dt, t);
+    }
 
     // ---- buffs ----
     for (const k in P.buffs) if (P.buffs[k] > 0) P.buffs[k] = Math.max(0, P.buffs[k] - dt);
@@ -1036,12 +1308,14 @@
     const spd = BASE_SPEED * (P.buffs.speed > 0 ? 1.6 : 1);
     P.vx = lerp(P.vx, iv.x * spd, clamp(dt * 12, 0, 1));
     P.vz = lerp(P.vz, iv.z * spd, clamp(dt * 12, 0, 1));
-    P.x += P.vx * dt; P.z += P.vz * dt;
     if (G.mode === "overworld") {
-      clampIsland(P);
-      for (const s of solids) { if (s.off) continue; const dx = P.x - s.x, dz = P.z - s.z, d = Math.hypot(dx, dz), min = BLOB_R * 0.7 + s.r; if (d < min && d > 0.0001) { const push = min - d; P.x += (dx / d) * push; P.z += (dz / d) * push; } }
-      clampIsland(P);
-    } else { P.x = clamp(P.x, -DUN.W / 2 + 3, DUN.W / 2 - 3); P.z = clamp(P.z, -DUN.D / 2 + 3, DUN.D / 2 - 3); }
+      // move axis-wise, staying on land (islands + bridges), no walking on water
+      const ox = P.x, oz = P.z;
+      const nx = ox + P.vx * dt, nz = oz + P.vz * dt;
+      if (onLand(nx, oz)) P.x = nx; else P.vx = 0;
+      if (onLand(P.x, nz)) P.z = nz; else P.vz = 0;
+      for (const s of solids) { if (s.off) continue; const dx = P.x - s.x, dz = P.z - s.z, d = Math.hypot(dx, dz), min = BLOB_R * 0.7 + s.r; if (d < min && d > 0.0001) { const push = min - d, tx = P.x + (dx / d) * push, tz = P.z + (dz / d) * push; if (onLand(tx, tz)) { P.x = tx; P.z = tz; } } }
+    } else { P.x += P.vx * dt; P.z += P.vz * dt; P.x = clamp(P.x, -DUN.W / 2 + 3, DUN.W / 2 - 3); P.z = clamp(P.z, -DUN.D / 2 + 3, DUN.D / 2 - 3); }
 
     const moveSpd = Math.hypot(P.vx, P.vz);
     P.moving = lerp(P.moving, moveSpd > 1 ? 1 : 0, clamp(dt * 8, 0, 1));
@@ -1088,7 +1362,9 @@
       el.prompt.classList.toggle("battle", it === "dungeon");
       el.prompt.innerHTML = it === "shop" ? "🛒 Shop &mdash; <kbd>F</kbd> or tap"
         : it === "dungeon" ? "⚔️ Enter the Dungeon &mdash; <kbd>F</kbd> or tap"
-          : "🚪 Leave the dungeon &mdash; <kbd>F</kbd> or tap";
+          : it === "totem" ? "🌱 Grow your world &mdash; <kbd>F</kbd> or tap"
+            : it === "chest" ? "💎 Open the treasure &mdash; <kbd>F</kbd> or tap"
+              : "🚪 Leave the dungeon &mdash; <kbd>F</kbd> or tap";
     } else { el.prompt.classList.remove("show"); el.prompt.classList.remove("battle"); }
 
     // ---- enemies ----
@@ -1178,7 +1454,7 @@
   // ============================================================ UI WIRING
   function startPlay() {
     G.mode = "overworld"; G.paused = false; overworld.visible = true; dungeon.visible = false;
-    scene.background = SKY.clone(); scene.fog = new THREE.Fog(0x9fd9f6, 130, 340);
+    scene.background = SKY.clone(); scene.fog = new THREE.Fog(0x9fd9f6, 130, 470);
     hemi.intensity = 0.85; sun.intensity = 1.05; ambient.intensity = 0.24;
     P.x = 0; P.z = 12; P.jy = 0; P.grounded = true; P.hp = P.maxHp;
     buildWeaponMesh(SWORDS[inv.weapon]);
@@ -1192,7 +1468,7 @@
     if (!G.paused) { G.paused = true; el.pause.classList.remove("hidden"); }
     else { G.paused = false; el.pause.classList.add("hidden"); G.last = performance.now(); }
   }
-  function quitToMenu() { G.mode = "menu"; G.paused = false; el.pause.classList.add("hidden"); el.inv.classList.add("hidden"); el.shop.classList.add("hidden"); el.hud.classList.add("hidden"); el.menu.classList.remove("hidden"); overworld.visible = true; dungeon.visible = false; scene.background = SKY.clone(); scene.fog = new THREE.Fog(0x9fd9f6, 130, 340); hemi.intensity = 0.85; sun.intensity = 1.05; }
+  function quitToMenu() { G.mode = "menu"; G.paused = false; el.pause.classList.add("hidden"); el.inv.classList.add("hidden"); el.shop.classList.add("hidden"); el.expand.classList.add("hidden"); el.hud.classList.add("hidden"); el.menu.classList.remove("hidden"); overworld.visible = true; dungeon.visible = false; scene.background = SKY.clone(); scene.fog = new THREE.Fog(0x9fd9f6, 130, 470); hemi.intensity = 0.85; sun.intensity = 1.05; }
   function setSound(on) { Audio_.on = on; const l = "Sound: " + (on ? "On" : "Off"); el.soundBtn.textContent = l; el.soundBtn2.textContent = l; }
 
   el.playBtn.addEventListener("click", startPlay);
@@ -1204,6 +1480,7 @@
   el.invBtn.addEventListener("click", () => (el.inv.classList.contains("hidden") ? openInv() : closeInv()));
   el.invClose.addEventListener("click", closeInv);
   el.shopClose.addEventListener("click", closeShop);
+  el.expandClose.addEventListener("click", closeExpand);
   el.foodSlot.addEventListener("click", eatFood);
   el.weaponSlot.addEventListener("click", () => toast("Equipped: " + SWORDS[inv.weapon].name));
   Array.from(el.potBar.children).forEach((n, i) => n.addEventListener("click", () => drinkPotion(i)));
