@@ -673,19 +673,25 @@
     for (const sx of [-0.8, 0.8]) { const e = new THREE.Mesh(new THREE.SphereGeometry(0.32 * scale, 10, 8), eMat); e.position.set(sx * scale, 0.5 * scale, BLOB_R * scale * 0.8); g.add(e); }
     const brow = new THREE.Mesh(new THREE.BoxGeometry(2.2 * scale, 0.22, 0.2), eMat); brow.position.set(0, 1.1 * scale, BLOB_R * scale * 0.7); g.add(brow);
     g.position.set(x, islandY(is, x, z), z); overworld.add(g);
-    monsters.push({ g, mesh, x, z, vx: 0, vz: 0, hp, maxHp: hp, r: BLOB_R * scale, hue, island: is, hurtCd: 0, flash: 0, wanderAng: rand(0, 6.28), retarget: 0, dead: false });
+    monsters.push({ g, mesh, x, z, vx: 0, vz: 0, hp, maxHp: hp, r: BLOB_R * scale, hue, island: is, hurtCd: 0, flash: 0, wanderAng: rand(0, 6.28), retarget: 0, dead: false, knock: 0 });
   }
   function updateMonsters(dt, t) {
     for (let i = monsters.length - 1; i >= 0; i--) {
       const m = monsters[i]; if (m.dead) continue;
       const toP = Math.hypot(P.x - m.x, P.z - m.z);
-      let tx, tz;
-      if (toP < 28) { tx = P.x; tz = P.z; }
-      else { m.retarget -= dt; if (m.retarget <= 0) { m.wanderAng += rand(-1, 1); m.retarget = rand(1.5, 3.5); } tx = m.island.cx + Math.cos(m.wanderAng) * m.island.rx * 0.5; tz = m.island.cz + Math.sin(m.wanderAng) * m.island.rz * 0.5; }
-      const dx = tx - m.x, dz = tz - m.z, d = Math.hypot(dx, dz) || 1;
-      m.vx = lerp(m.vx, (dx / d) * 7, clamp(dt * 3, 0, 1)); m.vz = lerp(m.vz, (dz / d) * 7, clamp(dt * 3, 0, 1));
+      let dx = P.x - m.x, dz = P.z - m.z;
+      if (m.knock > 0) {
+        // flying back from a hit — coast with friction, no steering
+        m.knock -= dt; m.vx *= 0.86; m.vz *= 0.86;
+      } else {
+        let tx, tz;
+        if (toP < 28) { tx = P.x; tz = P.z; }
+        else { m.retarget -= dt; if (m.retarget <= 0) { m.wanderAng += rand(-1, 1); m.retarget = rand(1.5, 3.5); } tx = m.island.cx + Math.cos(m.wanderAng) * m.island.rx * 0.5; tz = m.island.cz + Math.sin(m.wanderAng) * m.island.rz * 0.5; }
+        dx = tx - m.x; dz = tz - m.z; const d = Math.hypot(dx, dz) || 1;
+        m.vx = lerp(m.vx, (dx / d) * 7, clamp(dt * 3, 0, 1)); m.vz = lerp(m.vz, (dz / d) * 7, clamp(dt * 3, 0, 1));
+      }
       const nx = m.x + m.vx * dt, nz = m.z + m.vz * dt;
-      if (onLand(nx, nz)) { m.x = nx; m.z = nz; }
+      if (onLand(nx, nz)) { m.x = nx; m.z = nz; } else { m.vx *= -0.3; m.vz *= -0.3; }
       m.g.position.set(m.x, surfaceY(m.x, m.z) + Math.abs(Math.sin(t * 6 + m.x)) * 0.3, m.z);
       m.g.rotation.y = Math.atan2(dx, dz);
       if (m.flash > 0) { m.flash -= dt; m.mesh.material.emissive = new THREE.Color(0xffffff); m.mesh.material.emissiveIntensity = m.flash * 3; } else m.mesh.material.emissiveIntensity = 0;
@@ -699,7 +705,8 @@
   }
   function hurtMonster(m, dmg) {
     m.hp -= dmg; m.flash = 0.12;
-    m.vx += (m.x - P.x) * 0.4; m.vz += (m.z - P.z) * 0.4;
+    const dx = m.x - P.x, dz = m.z - P.z, d = Math.hypot(dx, dz) || 1;
+    m.vx = (dx / d) * 20; m.vz = (dz / d) * 20; m.knock = 0.32; // strong knockback
     hitSpark(m.x, surfaceY(m.x, m.z) + 3, m.z, 0xffffff);
     if (m.hp <= 0) {
       m.dead = true; overworld.remove(m.g);
@@ -736,6 +743,62 @@
     popCoin(c.x, gy, c.z, 6); banner("💎 Treasure! +" + gg + " gold + loot", 1900); Audio_.win(); refreshHUD();
   }
 
+  // ============================================================ PER-ISLAND SHOP / TOTEM / HIRED MINERS
+  const expShops = [], expTotems = [], minerSpots = [], spinCrystals = [], minerPivots = [];
+  if (totemCrystal) spinCrystals.push(totemCrystal);
+  function buildStall(is, x, z) {
+    const g = new THREE.Group(); g.position.set(x, islandY(is, x, z), z); g.rotation.y = Math.atan2(is.cx - x, is.cz - z);
+    const wood = new THREE.MeshStandardMaterial({ color: 0x9c6b3f, roughness: 0.85 });
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(6, 2, 2.4), wood); counter.position.set(0, 1, 1.6); counter.castShadow = true; g.add(counter);
+    const top = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.35, 3), new THREE.MeshStandardMaterial({ color: 0xcaa06a })); top.position.set(0, 2.1, 1.6); g.add(top);
+    for (const px of [-3, 3]) for (const pz of [0.6, 2.8]) { const p = new THREE.Mesh(new THREE.BoxGeometry(0.4, 5, 0.4), wood); p.position.set(px, 2.5, pz); p.castShadow = true; g.add(p); }
+    const awn = new THREE.Group(); awn.position.set(0, 5, 1.6);
+    for (let i = 0; i < 5; i++) { const st = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.2, 3.4), new THREE.MeshStandardMaterial({ color: i % 2 ? 0x6ac1ff : 0xfff3e0 })); st.position.set(-2.6 + i * 1.3 + 0.65, 0, 0); awn.add(st); } awn.rotation.x = -0.18; g.add(awn);
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(3, 1, 0.3), new THREE.MeshStandardMaterial({ color: 0x2aa9e0, emissive: 0x1b86c4, emissiveIntensity: 0.3 })); sign.position.set(0, 4, 3.2); g.add(sign);
+    is.group.add(g); expShops.push({ x, z, r: 7, island: is });
+  }
+  function buildTotemAt(is, x, z) {
+    const g = new THREE.Group(); g.position.set(x, islandY(is, x, z), z);
+    const stone = new THREE.MeshStandardMaterial({ color: 0x6d6a86, roughness: 0.9, flatShading: true });
+    for (let i = 0; i < 3; i++) { const seg = new THREE.Mesh(new THREE.BoxGeometry(2.4 - i * 0.5, 1.5, 2.4 - i * 0.5), stone); seg.position.y = 0.75 + i * 1.4; seg.rotation.y = i * 0.4; seg.castShadow = true; g.add(seg); }
+    const cry = new THREE.Mesh(new THREE.OctahedronGeometry(1.2, 0), new THREE.MeshStandardMaterial({ color: 0x8affd0, emissive: 0x2fe0a0, emissiveIntensity: 0.6, roughness: 0.2 })); cry.position.y = 6; g.add(cry);
+    const pl = new THREE.PointLight(0x6fffcf, 1, 30); pl.position.y = 6; g.add(pl);
+    is.group.add(g); spinCrystals.push(cry); expTotems.push({ x, z, r: 7, island: is });
+  }
+  function buildMinerSpot(is, x, z) {
+    const g = new THREE.Group(); g.position.set(x, islandY(is, x, z), z);
+    const rockD = new THREE.MeshStandardMaterial({ color: 0x574f45, roughness: 1, flatShading: true });
+    for (let i = 0; i < 3; i++) { const rk = new THREE.Mesh(new THREE.DodecahedronGeometry(rand(2, 3.4), 0), rockD); rk.position.set(rand(-3, 3), rand(0, 1), rand(-3, 3)); rk.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); rk.castShadow = true; g.add(rk); }
+    const pk = new THREE.Group(); pk.position.set(0, 0, 3.5); pk.rotation.z = 0.4;
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 3, 8), new THREE.MeshStandardMaterial({ color: 0x8a5a2b })); handle.position.y = 1.5; pk.add(handle);
+    const hd = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.3, 0.3), new THREE.MeshStandardMaterial({ color: 0x9aa0a6, metalness: 0.6, roughness: 0.35 })); hd.position.y = 3; pk.add(hd);
+    g.add(pk); is.group.add(g);
+    minerSpots.push({ x, z, r: 6, island: is, hasMiner: false, cost: 60 });
+  }
+  function makeMinerBlob(is, x, z) {
+    const m = new THREE.Group(); m.position.set(x, islandY(is, x, z), z); m.rotation.y = Math.atan2(is.cx - x, is.cz - z);
+    const eMat = new THREE.MeshStandardMaterial({ color: 0x0e1418 });
+    const body = new THREE.Mesh(new THREE.SphereGeometry(1.7, 24, 18), new THREE.MeshStandardMaterial({ color: 0xffb066, roughness: 0.3 })); body.scale.y = 0.82; body.position.y = 1.7 * 0.82; body.castShadow = true; m.add(body);
+    for (const sx of [-0.6, 0.6]) { const e = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), eMat); e.position.set(sx, 1.65, 1.3); m.add(e); }
+    const smile = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.1, 8, 16, Math.PI), eMat); smile.rotation.z = Math.PI; smile.position.set(0, 1.15, 1.4); m.add(smile);
+    const hat = new THREE.MeshStandardMaterial({ color: 0xffd23f });
+    const helm = new THREE.Mesh(new THREE.SphereGeometry(1.1, 18, 10, 0, 6.3, 0, Math.PI / 2), hat); helm.position.y = 2.05; helm.castShadow = true; m.add(helm);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.35, 0.15, 18), hat); brim.position.set(0, 2.0, 0.2); m.add(brim);
+    const pivot = new THREE.Group(); pivot.position.set(1.4, 1.4, 0.7); m.add(pivot);
+    const pick = new THREE.Group(); pick.position.set(0, -1, 0);
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 2.2, 8), new THREE.MeshStandardMaterial({ color: 0x8a5a2b })); handle.position.y = -0.3; pick.add(handle);
+    const ph = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.25, 0.25), new THREE.MeshStandardMaterial({ color: 0x9aa0a6, metalness: 0.6, roughness: 0.35 })); ph.position.y = -1.4; pick.add(ph);
+    pivot.add(pick); is.group.add(m); minerPivots.push(pivot);
+  }
+  function buyMinerAt(spot) {
+    if (spot.hasMiner) return;
+    if (P.gold < spot.cost) { toast("Need " + spot.cost + " gold to hire a miner ⛏️"); return; }
+    P.gold -= spot.cost; store.set("blob_gold", String(P.gold));
+    spot.hasMiner = true; G.extraMiners = (G.extraMiners || 0) + 1;
+    makeMinerBlob(spot.island, spot.x, spot.z);
+    banner("⛏️ Miner hired! +1 gold income", 1700); Audio_.buy(); refreshHUD();
+  }
+
   // ============================================================ EXPANSION ISLANDS (grow your universe)
   function bridgeBetween(a, b) {
     const ddx = b.cx - a.cx, ddz = b.cz - a.cz, l0 = Math.hypot(ddx, ddz), ux = ddx / l0, uz = ddz / l0;
@@ -764,9 +827,13 @@
       const is = { cx, cz, rx, rz, dome, type: "stone", revealed: false, group, cost: { wood: 6 + k * 4, stone: 5 + k * 4, gold: 20 + k * 22 }, monsterSpawns: [], monstersSpawned: false, chest: null, bridge: null };
       islands.push(is); expansions.push(is);
       buildIslandMesh(is); decorGround(is, 6, 5, 14);
-      for (let i = 0; i < 2; i++) { const p = spotOn(is, 0.72); addTree(is, p.x, p.z); }
-      for (let i = 0; i < 3; i++) is.monsterSpawns.push(spotOn(is, 0.65));
-      const cp = spotOn(is, 0.35); is.chest = addChest(is, cp.x, cp.z);
+      // spread a shop, a totem, and a hire-a-miner spot around the island
+      const A = rand(0, 6.28), at = (a, rr) => ({ x: is.cx + Math.cos(a) * is.rx * rr, z: is.cz + Math.sin(a) * is.rz * rr });
+      const sp = at(A, 0.58), tp = at(A + 2.09, 0.58), mp = at(A + 4.19, 0.58);
+      buildStall(is, sp.x, sp.z); buildTotemAt(is, tp.x, tp.z); buildMinerSpot(is, mp.x, mp.z);
+      for (let i = 0; i < 2; i++) { const p = spotOn(is, 0.4); addTree(is, p.x, p.z); }
+      for (let i = 0; i < 3; i++) is.monsterSpawns.push(at(A + 1 + i * 2, 0.3));
+      is.chest = addChest(is, is.cx, is.cz);
       is.bridge = bridgeBetween(prev, is);
       prev = is;
     }
@@ -845,6 +912,19 @@
       const blade2 = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.05, 1.3, 3), headMat); blade2.rotation.z = -Math.PI / 2; blade2.position.set(1.0, 3.1, 0); g.add(blade2);
       g.rotation.set(-0.32, 0, -0.62); weaponMesh = g; weaponPivot.add(g); return;
     }
+    if (sword.isPick) {
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 3.6, 8), new THREE.MeshStandardMaterial({ color: 0x6b4a25 })); handle.position.y = 1.5; handle.castShadow = true; g.add(handle);
+      const headMat = new THREE.MeshStandardMaterial({ color: sword.color, metalness: 0.65, roughness: 0.35 });
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 2.6, 8), headMat); bar.rotation.z = Math.PI / 2; bar.position.y = 3.2; g.add(bar);
+      for (const s of [-1, 1]) { const tip = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.7, 6), headMat); tip.rotation.z = s * Math.PI / 2; tip.rotation.x = 0.5; tip.position.set(s * 1.5, 3.2, 0); g.add(tip); }
+      g.rotation.set(-0.32, 0, -0.62); weaponMesh = g; weaponPivot.add(g); return;
+    }
+    if (sword.isRod) {
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 4.2, 8), new THREE.MeshStandardMaterial({ color: 0x8a5a2b, roughness: 0.7 })); rod.position.y = 1.8; rod.castShadow = true; g.add(rod);
+      const tipR = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshStandardMaterial({ color: 0xdddddd })); tipR.position.y = 3.9; g.add(tipR);
+      const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.24, 12), new THREE.MeshStandardMaterial({ color: 0x556, metalness: 0.5 })); reel.rotation.x = Math.PI / 2; reel.position.set(0.25, 1.0, 0); g.add(reel);
+      g.rotation.set(-0.2, 0, -0.5); weaponMesh = g; weaponPivot.add(g); return;
+    }
     const blade = new THREE.Mesh(new THREE.BoxGeometry(0.28, 3.4, 0.14), new THREE.MeshStandardMaterial({ color: sword.color, metalness: 0.6, roughness: 0.3, emissive: sword.color, emissiveIntensity: 0.08 }));
     blade.position.y = 2; blade.castShadow = true; g.add(blade);
     const tip = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.6, 4), new THREE.MeshStandardMaterial({ color: sword.color, metalness: 0.6, roughness: 0.3 })); tip.position.y = 3.9; g.add(tip);
@@ -856,7 +936,9 @@
   // ============================================================ ITEMS / ECONOMY
   const SWORDS = {
     wood: { id: "wood", name: "Wooden Sword", emoji: "🗡️", base: 6, step: 3, cost: 15, color: 0xb07a44 },
-    axe: { id: "axe", name: "Chopper Axe", emoji: "🪓", base: 8, step: 3, cost: 45, color: 0x9298a0, isAxe: true, desc: "Chops trees in the world!" },
+    axe: { id: "axe", name: "Chopper Axe", emoji: "🪓", base: 8, step: 3, cost: 45, color: 0x9298a0, isAxe: true, desc: "Chops trees for wood!" },
+    pickaxe: { id: "pickaxe", name: "Pickaxe", emoji: "⛏️", base: 7, step: 3, cost: 45, color: 0x9aa0a6, isPick: true, desc: "Mines rocks for stone!" },
+    fishrod: { id: "fishrod", name: "Fishing Rod", emoji: "🎣", base: 2, step: 1, cost: 35, color: 0x8a5a2b, isRod: true, desc: "Catch fish by the water!" },
     iron: { id: "iron", name: "Iron Sword", emoji: "⚔️", base: 11, step: 4, cost: 70, color: 0xcdd6e0 },
     diamond: { id: "diamond", name: "Diamond Sword", emoji: "🔷", base: 18, step: 6, cost: 200, color: 0x6ff0ff },
   };
@@ -869,6 +951,7 @@
   const FOODS = {
     apple: { id: "apple", name: "Apple", emoji: "🍎", heal: 25, cost: 6 },
     bread: { id: "bread", name: "Bread", emoji: "🍞", heal: 50, cost: 14 },
+    fish: { id: "fish", name: "Fish", emoji: "🐟", heal: 35, cost: 10, noShop: true },
   };
 
   // player progression
@@ -1049,7 +1132,7 @@
         items.push({ emoji: "⬆️", nm: p.name + " Upgrade", ds: "Make it stronger → Lv." + (lvl + 1), cost: upgradeCost(p.cost + 6, lvl + 1), act: () => { owned.potionLevel[id]++; }, buyLbl: "Upgrade" });
       }
     } else if (shopCat === "food") {
-      for (const id in FOODS) { const f = FOODS[id]; items.push({ emoji: f.emoji, nm: f.name, ds: "Heals " + f.heal + " HP", cost: f.cost, act: () => giveFood(id, 1), buyLbl: "Buy" }); }
+      for (const id in FOODS) { const f = FOODS[id]; if (f.noShop) continue; items.push({ emoji: f.emoji, nm: f.name, ds: "Heals " + f.heal + " HP", cost: f.cost, act: () => giveFood(id, 1), buyLbl: "Buy" }); }
     } else if (shopCat === "miner") {
       const cost = upgradeCost(30, owned.minerLevel + 1);
       items.push({ emoji: "⛏️", nm: "Upgrade Miner Lv." + owned.minerLevel, ds: "More gold per dig → +" + (owned.minerLevel + 1) + " gold", cost, act: () => { owned.minerLevel++; }, buyLbl: "Upgrade" });
@@ -1147,24 +1230,53 @@
     const n = 2 + (Math.random() < 0.5 ? 1 : 0); for (let k = 0; k < n; k++) dropPickup("stone", r.x + rand(-1, 1), r.z + rand(-1, 1), gy);
     Audio_.chop(); toast("Cracked a rock — got stone");
   }
-  function chopNearby() {
-    const reach = 7.5, fx = Math.sin(P.heading), fz = Math.cos(P.heading);
-    let best = null, bestD = Infinity, bestRock = false;
-    const scan = (arr, isRock) => { for (const o of arr) { if (o.chopped || !o.island.revealed) continue; const dx = o.x - P.x, dz = o.z - P.z, d = Math.hypot(dx, dz); if (d > reach + 1.7) continue; const dot = (dx / (d || 1)) * fx + (dz / (d || 1)) * fz; if (dot < -0.15) continue; if (d < bestD) { bestD = d; best = o; bestRock = isRock; } } };
-    scan(trees, false); scan(rocks, true);
-    if (best) { bestRock ? breakRock(best) : chopTree(best); } else toast("Face a tree or rock to break it");
+  function harvest(kind) {
+    const reach = 7.5, fx = Math.sin(P.heading), fz = Math.cos(P.heading), arr = kind === "tree" ? trees : rocks;
+    let best = null, bestD = Infinity;
+    for (const o of arr) { if (o.chopped || !o.island.revealed) continue; const dx = o.x - P.x, dz = o.z - P.z, d = Math.hypot(dx, dz); if (d > reach + 1.7) continue; const dot = (dx / (d || 1)) * fx + (dz / (d || 1)) * fz; if (dot < -0.15) continue; if (d < bestD) { bestD = d; best = o; } }
+    if (best) { kind === "tree" ? chopTree(best) : breakRock(best); }
+    else toast(kind === "tree" ? "Face a tree to chop it 🌳" : "Face a rock to mine it 🪨");
+  }
+
+  // ---- fishing ----
+  const fishing = { active: false, t: 0, bobber: null, cx: 0, cz: 0 };
+  function tryFish() {
+    if (fishing.active) { cancelFish(); toast("Reeled in"); return; }
+    const cx = P.x + Math.sin(P.heading) * 8, cz = P.z + Math.cos(P.heading) * 8;
+    if (onLand(cx, cz)) { toast("Face the water to fish 🎣"); return; }
+    const b = new THREE.Group();
+    const bot = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 8), new THREE.MeshStandardMaterial({ color: 0xff5a5a })); bot.position.y = -0.1; b.add(bot);
+    const top = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 8, 0, 6.3, 0, Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0xffffff })); top.position.y = 0.12; b.add(top);
+    b.position.set(cx, WATER_Y + 0.4, cz); overworld.add(b);
+    fishing.bobber = b; fishing.cx = cx; fishing.cz = cz; fishing.active = true; fishing.t = rand(1.8, 3.6);
+    Audio_.tone(520, 300, 0.2, "sine", 0.05); toast("Cast! Wait for a bite… 🎣");
+  }
+  function cancelFish() { if (fishing.bobber) { overworld.remove(fishing.bobber); fishing.bobber = null; } fishing.active = false; }
+  function updateFishing(dt, t) {
+    if (!fishing.active) return;
+    if (dist2(P.x, P.z, fishing.cx, fishing.cz) > 260 || inv.weapon !== "fishrod") { cancelFish(); return; }
+    if (fishing.bobber) fishing.bobber.position.y = WATER_Y + 0.4 + Math.sin(t * 4) * 0.12;
+    fishing.t -= dt;
+    if (fishing.t <= 0) {
+      giveFood("fish", 1); const g = 2 + Math.floor(rand(0, 5)); P.gold += g; store.set("blob_gold", String(P.gold));
+      hitSpark(fishing.cx, WATER_Y + 0.6, fishing.cz, 0x9fd9f6); hitSpark(fishing.cx, WATER_Y + 0.6, fishing.cz, 0xffffff);
+      banner("🐟 Caught a fish! +" + g + " gold", 1300); Audio_.win(); refreshHUD(); cancelFish();
+    }
   }
   function doAttack(type) {
     if (P.attackCd > 0) return;
     P.attackCd = type === "spin" ? 0.7 : 0.42; P.swing = 1; P.swingType = type === "spin" ? 1 : 0;
     type === "spin" ? Audio_.spin() : Audio_.slash();
     if (G.mode !== "dungeon") {
-      // overworld: hit monsters, and chop trees/rocks with the axe
+      // overworld: hit monsters, then use the equipped tool
       let dmgO = swordDamage(inv.weapon); if (P.buffs.strength > 0) dmgO *= 1.7;
       const reachO = 6.5, fxO = Math.sin(P.heading), fzO = Math.cos(P.heading); let hitM = false;
       for (const m of monsters) { if (m.dead) continue; const dx = m.x - P.x, dz = m.z - P.z, d = Math.hypot(dx, dz); if (d > reachO + m.r) continue; let ok = type === "spin"; if (!ok) { const dot = (dx / (d || 1)) * fxO + (dz / (d || 1)) * fzO; ok = dot > 0.25; } if (ok) { hurtMonster(m, dmgO); hitM = true; } }
-      if (hitM) Audio_.hit();
-      if (!hitM && inv.weapon === "axe") chopNearby();
+      if (hitM) { Audio_.hit(); return; }
+      const w = SWORDS[inv.weapon];
+      if (w && w.isAxe) harvest("tree");
+      else if (w && w.isPick) harvest("rock");
+      else if (w && w.isRod) tryFish();
       return;
     }
     let dmg = swordDamage(inv.weapon);
@@ -1179,7 +1291,7 @@
       if (!ok) { const dot = (dx / (d || 1)) * fx + (dz / (d || 1)) * fz; ok = dot > 0.25; }
       if (ok) {
         e.hp -= dmg; e.flash = 0.12; e.hurtCd = Math.max(e.hurtCd, 0); hitAny = true;
-        e.vx += (dx / (d || 1)) * 8; e.vz += (dz / (d || 1)) * 8; // knockback
+        e.vx = (dx / (d || 1)) * 22; e.vz = (dz / (d || 1)) * 22; e.knock = 0.3; // strong knockback
         if (P.buffs.poison > 0) e.poison = Math.max(e.poison, 3);
         hitSpark(e.x, surfaceYd() + 3, e.z, 0xffffff);
         if (e.hp <= 0) killEnemy(e);
@@ -1235,11 +1347,15 @@
   function tryJump() { if (P.grounded) { P.jvy = JUMP_V; P.grounded = false; Audio_.jump(); } }
 
   function nearChest() { for (const c of chests) { if (c.opened || !c.island.revealed) continue; if (dist2(P.x, P.z, c.x, c.z) < c.r * c.r) return c; } return null; }
+  function nearSpot(list) { for (const s of list) { if (s.island && !s.island.revealed) continue; if (s.hasMiner) continue; if (dist2(P.x, P.z, s.x, s.z) < s.r * s.r) return s; } return null; }
   function nearestInteract() {
     if (G.mode === "dungeon") { if (dist2(P.x, P.z, DUN.exit.x, DUN.exit.z) < 36) return "exit"; return null; }
     if (dist2(P.x, P.z, SHOP.x, SHOP.z) < SHOP.r * SHOP.r) return "shop";
     if (dist2(P.x, P.z, PORTAL.x, PORTAL.z) < PORTAL.r * PORTAL.r) return "dungeon";
     if (dist2(P.x, P.z, TOTEM.x, TOTEM.z) < TOTEM.r * TOTEM.r) return "totem";
+    if (nearSpot(expShops)) return "shop";
+    if (nearSpot(expTotems)) return "totem";
+    const ms = nearSpot(minerSpots); if (ms) { P._minerSpot = ms; return "buymine"; }
     if (nearChest()) return "chest";
     return null;
   }
@@ -1250,6 +1366,7 @@
     else if (t === "exit") exitDungeon();
     else if (t === "totem") openExpand();
     else if (t === "chest") { const c = nearChest(); if (c) openChest(c); }
+    else if (t === "buymine" && P._minerSpot) buyMinerAt(P._minerSpot);
   }
 
   // joystick + mobile buttons
@@ -1266,7 +1383,7 @@
   })();
 
   // ============================================================ UPDATE
-  const G = { mode: "menu", paused: false, last: performance.now(), minerTick: 3, appleTick: 8 };
+  const G = { mode: "menu", paused: false, last: performance.now(), minerTick: 3, appleTick: 8, extraMiners: 0 };
 
   function update(dt, now) {
     const t = now / 1000;
@@ -1281,14 +1398,15 @@
     if (portalSwirl) portalSwirl.material.opacity = 0.72 + Math.sin(t * 3) * 0.14;
     if (portalRing) portalRing.rotation.z -= dt * 1.3;
     if (dunExitSwirl) dunExitSwirl.rotation.z -= dt * 1.4;
-    if (totemCrystal) { totemCrystal.rotation.y += dt * 1.5; totemCrystal.position.y = 6.4 + Math.sin(t * 2) * 0.2; }
+    for (const c of spinCrystals) { c.rotation.y += dt * 1.5; c.position.y = 6 + Math.sin(t * 2) * 0.2; }
+    for (const p of minerPivots) p.rotation.x = -0.5 + Math.sin(t * 3.2) * 0.9;
 
     if (G.mode === "menu") { menuCam(now); return; }
     if (G.paused) { followCam(dt); return; }
 
     // ---- miner gold (overworld only, but keep passive everywhere) ----
     G.minerTick -= dt;
-    if (G.minerTick <= 0) { G.minerTick = 2.6; P.gold += owned.minerLevel; store.set("blob_gold", String(P.gold)); if (overworld.visible) popCoin(minerPos.x, MINE.y + 2, minerPos.z, 1); refreshHUD(); }
+    if (G.minerTick <= 0) { G.minerTick = 2.6; P.gold += owned.minerLevel + G.extraMiners; store.set("blob_gold", String(P.gold)); if (overworld.visible) popCoin(minerPos.x, MINE.y + 2, minerPos.z, 1); refreshHUD(); }
 
     // ---- apples respawn ----
     if (overworld.visible) { G.appleTick -= dt; if (G.appleTick <= 0 && apples.length < MAX_APPLES) { G.appleTick = 16; spawnApple(); } }
@@ -1296,7 +1414,7 @@
       const regrow = (o, col) => { if (!o.chopped) return; o.regrow -= dt; if (o.regrow <= 0) { o.chopped = false; o.group.visible = true; if (o.island.revealed) o.solid.off = false; hitSpark(o.x, surfaceY(o.x, o.z) + 2, o.z, col); } };
       for (const tr of trees) regrow(tr, 0x62b84a);
       for (const r of rocks) regrow(r, 0xbdb7ad);
-      updatePickups(dt, t); updateMonsters(dt, t);
+      updatePickups(dt, t); updateMonsters(dt, t); updateFishing(dt, t);
     }
 
     // ---- buffs ----
@@ -1364,7 +1482,8 @@
         : it === "dungeon" ? "⚔️ Enter the Dungeon &mdash; <kbd>F</kbd> or tap"
           : it === "totem" ? "🌱 Grow your world &mdash; <kbd>F</kbd> or tap"
             : it === "chest" ? "💎 Open the treasure &mdash; <kbd>F</kbd> or tap"
-              : "🚪 Leave the dungeon &mdash; <kbd>F</kbd> or tap";
+              : it === "buymine" ? "⛏️ Hire a miner (60 gold) &mdash; <kbd>F</kbd> or tap"
+                : "🚪 Leave the dungeon &mdash; <kbd>F</kbd> or tap";
     } else { el.prompt.classList.remove("show"); el.prompt.classList.remove("battle"); }
 
     // ---- enemies ----
@@ -1372,11 +1491,10 @@
       let alive = 0;
       for (const e of enemies) {
         if (e.dead) continue; alive++;
-        // move toward player
+        // move toward player (unless flying back from a hit)
         const dx = P.x - e.x, dz = P.z - e.z, d = Math.hypot(dx, dz) || 1;
-        const es = (8 + dunWave * 0.5) * e.speedMul;
-        e.vx = lerp(e.vx, (dx / d) * es, clamp(dt * 3, 0, 1));
-        e.vz = lerp(e.vz, (dz / d) * es, clamp(dt * 3, 0, 1));
+        if (e.knock > 0) { e.knock -= dt; e.vx *= 0.85; e.vz *= 0.85; }
+        else { const es = (8 + dunWave * 0.5) * e.speedMul; e.vx = lerp(e.vx, (dx / d) * es, clamp(dt * 3, 0, 1)); e.vz = lerp(e.vz, (dz / d) * es, clamp(dt * 3, 0, 1)); }
         e.x += e.vx * dt; e.z += e.vz * dt;
         e.x = clamp(e.x, -DUN.W / 2 + 3, DUN.W / 2 - 3); e.z = clamp(e.z, -DUN.D / 2 + 3, DUN.D / 2 - 3);
         e.g.position.set(e.x, Math.abs(Math.sin(t * 6 + e.x)) * 0.3, e.z);
