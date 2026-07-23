@@ -951,7 +951,7 @@
   const FOODS = {
     apple: { id: "apple", name: "Apple", emoji: "🍎", heal: 25, cost: 6 },
     bread: { id: "bread", name: "Bread", emoji: "🍞", heal: 50, cost: 14 },
-    fish: { id: "fish", name: "Fish", emoji: "🐟", heal: 35, cost: 10, noShop: true },
+    fish: { id: "fish", name: "Fish", emoji: "🐟", heal: 50, cost: 10, noShop: true },
   };
 
   // player progression
@@ -1248,7 +1248,7 @@
     const bot = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 8), new THREE.MeshStandardMaterial({ color: 0xff5a5a })); bot.position.y = -0.1; b.add(bot);
     const top = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 8, 0, 6.3, 0, Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0xffffff })); top.position.y = 0.12; b.add(top);
     b.position.set(cx, WATER_Y + 0.4, cz); overworld.add(b);
-    fishing.bobber = b; fishing.cx = cx; fishing.cz = cz; fishing.active = true; fishing.t = rand(1.8, 3.6);
+    fishing.bobber = b; fishing.cx = cx; fishing.cz = cz; fishing.active = true; fishing.t = rand(4, 7);
     Audio_.tone(520, 300, 0.2, "sine", 0.05); toast("Cast! Wait for a bite… 🎣");
   }
   function cancelFish() { if (fishing.bobber) { overworld.remove(fishing.bobber); fishing.bobber = null; } fishing.active = false; }
@@ -1258,9 +1258,9 @@
     if (fishing.bobber) fishing.bobber.position.y = WATER_Y + 0.4 + Math.sin(t * 4) * 0.12;
     fishing.t -= dt;
     if (fishing.t <= 0) {
-      giveFood("fish", 1); const g = 2 + Math.floor(rand(0, 5)); P.gold += g; store.set("blob_gold", String(P.gold));
+      giveFood("fish", 1);
       hitSpark(fishing.cx, WATER_Y + 0.6, fishing.cz, 0x9fd9f6); hitSpark(fishing.cx, WATER_Y + 0.6, fishing.cz, 0xffffff);
-      banner("🐟 Caught a fish! +" + g + " gold", 1300); Audio_.win(); refreshHUD(); cancelFish();
+      banner("🐟 Caught a fish! Restores 50 HP", 1400); Audio_.win(); refreshHUD(); cancelFish();
     }
   }
   function doAttack(type) {
